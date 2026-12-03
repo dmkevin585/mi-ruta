@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react'
-import { BOLSILLOS, COLOR_BENCINA, addDays, cicloActual, cicloDe, cuotaPorPagar, daysBetween, fromISO, ingreso, ordenar, pctHoy, proyeccion, toISO, type Pedido } from '../lib/engine'
+import { BOLSILLOS, COLOR_BENCINA, addDays, cicloActual, cicloDe, cuotaPorPagar, daysBetween, fromISO, ingreso, pctHoy, proyeccion, toISO, type BolsilloKey, type Descuento, type Pedido } from '../lib/engine'
 import { compartirRespaldo, nuevoId, setDatos } from '../lib/store'
-import { clp, duracion, fechaCorta, fechaLarga, hoyISO, mesDe, num, saludo } from '../lib/format'
+import { clp, duracion, fechaCorta, fechaLarga, hoyISO, mesDe, num } from '../lib/format'
 import { toast, type Ctx } from '../App'
-import { Icon, ICONO_BOLSILLO } from '../components/Icon'
+import { Icon } from '../components/Icon'
 import { textoMantencion } from '../components/MotoSheet'
 
 export function PedidoFila({ p, r, abrir, conFecha }: { p: Pedido; r: Ctx['r']; abrir: Ctx['abrir']; conFecha?: boolean }) {
   const a = r.asign[p.id]
   return (
     <li>
-      <button className="tx" type="button" onClick={() => abrir({ tipo: 'pedido', pedido: p })}>
-        <span className={'tx-ico ' + p.app}>{p.app === 'uber' ? 'U' : 'PY'}</span>
-        <span className="tx-main">
+      <button className="li" type="button" onClick={() => abrir({ tipo: 'pedido', pedido: p })}>
+        <span className={'avatar ' + p.app}>{p.app === 'uber' ? 'U' : 'PY'}</span>
+        <span className="li-main">
           <b>{p.app === 'uber' ? 'Uber Eats' : 'PedidosYa'}</b>
           <small>
             {conFecha ? fechaCorta(p.fecha) + ' · ' : ''}
@@ -20,10 +20,29 @@ export function PedidoFila({ p, r, abrir, conFecha }: { p: Pedido; r: Ctx['r']; 
             {p.propina ? ` · propina ${clp(p.propina)}` : ''}
           </small>
         </span>
-        <span className="tx-amt">
+        <span className="li-end">
           +{clp(ingreso(p))}
           {a && <small>{a.fase === 1 ? `${Math.round(a.pctCuota)}% a cuota` : 'cuota lista'}</small>}
         </span>
+      </button>
+    </li>
+  )
+}
+
+export function DescuentoFila({ d, abrir, conFecha }: { d: Descuento; abrir: Ctx['abrir']; conFecha?: boolean }) {
+  return (
+    <li>
+      <button className="li" type="button" onClick={() => abrir({ tipo: 'descuento', editar: d })}>
+        <span className="avatar desc">−</span>
+        <span className="li-main">
+          <b>Descuento {d.app === 'uber' ? 'Uber Eats' : 'PedidosYa'}</b>
+          <small>
+            {conFecha ? fechaCorta(d.fecha) + ' · ' : ''}
+            {d.hora}
+            {d.nota ? ` · ${d.nota}` : ''}
+          </small>
+        </span>
+        <span className="li-end neg">−{clp(d.monto)}</span>
       </button>
     </li>
   )
@@ -40,16 +59,16 @@ function useAhora(activo: boolean) {
   return ahora
 }
 
-type Aviso = { id: string; icono: string; color: string; titulo: string; texto?: string; acciones: { t: string; fn: () => void; pri?: boolean }[] }
+type Aviso = { id: string; color: string; titulo: string; texto?: string; accion: { t: string; fn: () => void }; cerrar?: () => void }
 
 export default function Inicio({ datos, r, m, abrir, instalar }: Ctx) {
   const cfg = datos.config
   const hoy = hoyISO()
   const C = cicloActual(cfg, r, hoy)
   const lista = C.pagado >= cfg.cuota - 0.5 && cfg.cuota > 0
-  const pct = cfg.cuota ? Math.min(1, C.pagado / cfg.cuota) : 0
+  const pct = cfg.cuota ? Math.min(1, Math.max(0, C.pagado) / cfg.cuota) : 0
   const ph = pctHoy(cfg, r, hoy)
-  const pr = proyeccion(cfg, r, datos.pedidos, hoy)
+  const pr = proyeccion(cfg, r, datos.pedidos, hoy, datos.descuentos)
   const saldoTotal = Object.values(r.saldos).reduce((a, b) => a + b, 0)
   const activa = datos.jornadas.find((j) => !j.fin)
   const ahora = useAhora(!!activa)
@@ -57,11 +76,40 @@ export default function Inicio({ datos, r, m, abrir, instalar }: Ctx) {
   // semana actual (lunes a domingo)
   const lunes = addDays(hoy, -((fromISO(hoy).getDay() + 6) % 7))
   const semana = datos.pedidos.filter((p) => p.fecha >= lunes && p.fecha <= hoy)
-  const ingSemana = semana.reduce((a, p) => a + ingreso(p), 0)
+  const descSemana = datos.descuentos.filter((d) => d.fecha >= lunes && d.fecha <= hoy)
+  const ingSemana = semana.reduce((a, p) => a + ingreso(p), 0) - descSemana.reduce((a, d) => a + d.monto, 0)
   const diasSemana = new Set(semana.map((p) => p.fecha)).size
   const hoyPedidos = semana.filter((p) => p.fecha === hoy)
-  const ingHoy = hoyPedidos.reduce((a, p) => a + ingreso(p), 0)
-  const ultimos = ordenar(datos.pedidos).reverse().slice(0, 5)
+  const ingHoy = hoyPedidos.reduce((a, p) => a + ingreso(p), 0) - descSemana.filter((d) => d.fecha === hoy).reduce((a, d) => a + d.monto, 0)
+
+  // a dónde fue la plata de la semana
+  const va = { cuota: 0, personal: 0, ahorro: 0, inv: 0, mant: 0, bencina: 0 }
+  for (const a of [...semana.map((p) => r.asign[p.id]), ...descSemana.map((d) => r.asignDesc[d.id])]) {
+    if (!a) continue
+    va.cuota += a.cuota + a.adelanto
+    va.personal += a.personal
+    va.ahorro += a.ahorro
+    va.inv += a.inv
+    va.mant += a.mant
+    va.bencina += a.bencina
+  }
+  const partesSemana = [
+    { n: 'Cuota', v: va.cuota, c: BOLSILLOS[0].color },
+    { n: 'Para ti', v: va.personal, c: BOLSILLOS[1].color },
+    { n: 'Ahorro', v: va.ahorro, c: BOLSILLOS[3].color },
+    { n: 'Inversión', v: va.inv, c: BOLSILLOS[4].color },
+    { n: 'Mantención', v: va.mant, c: BOLSILLOS[2].color },
+    { n: 'Bencina', v: va.bencina, c: COLOR_BENCINA },
+  ]
+  const hayPartes = partesSemana.some((x) => x.v > 0.5)
+
+  type Item = { k: string; fecha: string; p?: Pedido; d?: Descuento }
+  const actividad: Item[] = [
+    ...datos.pedidos.map((p) => ({ k: p.fecha + p.hora, fecha: p.fecha, p })),
+    ...datos.descuentos.map((d) => ({ k: d.fecha + d.hora, fecha: d.fecha, d })),
+  ]
+    .sort((a, b) => b.k.localeCompare(a.k))
+    .slice(0, 6)
 
   // jornada en vivo: pedidos desde que empezó
   let enJornada = { n: 0, ing: 0, ms: 0 }
@@ -78,7 +126,7 @@ export default function Inicio({ datos, r, m, abrir, instalar }: Ctx) {
       toast(`Jornada terminada · ${duracion(Date.now() - activa.inicio)} · ${clp(enJornada.ing)}`)
     } else {
       setDatos((d) => ({ ...d, jornadas: [...d.jornadas, { id: nuevoId(), inicio: Date.now(), fin: null }] }))
-      toast('Jornada iniciada. Registra tus pedidos y al final la terminas')
+      toast('Jornada iniciada')
     }
   }
 
@@ -87,112 +135,117 @@ export default function Inicio({ datos, r, m, abrir, instalar }: Ctx) {
 
   /* ---------- pendientes ---------- */
   const avisos: Aviso[] = []
-  if (cfg.impuestoModo === 'pendiente' && visible('impuesto'))
-    avisos.push({
-      id: 'impuesto',
-      icono: 'bulb',
-      color: '#1F4FFF',
-      titulo: '¿El monto que anotas es antes o después del impuesto?',
-      texto: `Si es antes, resto solo el ${num(cfg.impuestoPct, 2)}% de retención en cada pedido y ya no tienes que anotarlo.`,
-      acciones: [
-        { t: 'Antes: réstalo tú', pri: true, fn: () => { setDatos((d) => ({ ...d, config: { ...d.config, impuestoModo: 'auto' } })); toast('Listo: el impuesto se resta solo') } },
-        { t: 'Después', fn: () => { setDatos((d) => ({ ...d, config: { ...d.config, impuestoModo: 'manual' } })); toast('Listo: anotas el monto que te llega') } },
-      ],
-    })
   const cp = cuotaPorPagar(cfg, r, datos.pedidos, datos.movimientos, hoy)
   if (cp && visible('cuota-' + cp.ciclo))
     avisos.push({
       id: 'cuota',
-      icono: 'bike',
-      color: '#1F4FFF',
-      titulo: `Toca pagar la cuota del ${fechaCorta(cp.ciclo)}`,
-      texto: `Juntaste ${clp(cp.juntado)} en ${mesDe(cicloDe(addDays(cp.ciclo, -1), cfg.diaCorte).inicio)} y tienes ${clp(Math.max(0, cp.saldo))} en el bolsillo Cuota.`,
-      acciones: [
-        { t: 'Ya la pagué', pri: true, fn: () => abrir({ tipo: 'mov', mov: 'cuota', monto: Math.min(cfg.cuota, Math.max(0, cp.saldo)) || cfg.cuota }) },
-        { t: 'Ahora no', fn: () => ocultar('cuota-' + cp.ciclo, 1) },
-      ],
+      color: 'var(--ink)',
+      titulo: `Pagar la cuota del ${fechaCorta(cp.ciclo)}`,
+      texto: `Juntaste ${clp(Math.max(0, cp.juntado))} en ${mesDe(cicloDe(addDays(cp.ciclo, -1), cfg.diaCorte).inicio)}`,
+      accion: { t: 'Ya la pagué', fn: () => abrir({ tipo: 'mov', mov: 'cuota', monto: Math.min(cfg.cuota, Math.max(0, cp.saldo)) || cfg.cuota }) },
+      cerrar: () => ocultar('cuota-' + cp.ciclo, 1),
     })
   const urgente = m.estados.filter((e) => e.nivel === 'vencida' || e.nivel === 'pronto').sort((a, b) => (a.falta ?? 0) - (b.falta ?? 0))[0]
   if (urgente && visible('mant-' + urgente.id))
     avisos.push({
       id: 'mant',
-      icono: 'wrench',
-      color: urgente.nivel === 'vencida' ? '#E03A3A' : '#F28C28',
-      titulo: `${urgente.nombre}: ${textoMantencion(urgente).toLowerCase()}`,
-      acciones: [
-        { t: 'Ver mi moto', pri: true, fn: () => abrir({ tipo: 'moto' }) },
-        { t: 'Ahora no', fn: () => ocultar('mant-' + urgente.id, 2) },
-      ],
+      color: urgente.nivel === 'vencida' ? 'var(--bad)' : 'var(--warn)',
+      titulo: urgente.nombre,
+      texto: textoMantencion(urgente),
+      accion: { t: 'Ver', fn: () => abrir({ tipo: 'moto' }) },
+      cerrar: () => ocultar('mant-' + urgente.id, 2),
     })
   const diasSinRespaldo = datos.ultimoRespaldo ? Math.floor((Date.now() - datos.ultimoRespaldo) / 864e5) : null
   if (datos.pedidos.length >= 5 && (diasSinRespaldo === null || diasSinRespaldo >= 7) && visible('respaldo'))
     avisos.push({
       id: 'respaldo',
-      icono: 'up',
-      color: '#00A88F',
-      titulo: diasSinRespaldo === null ? 'Respalda tus datos' : `Llevas ${diasSinRespaldo} días sin respaldo`,
-      texto: `Tus ${datos.pedidos.length} pedidos viven solo en este celular. Mándate el respaldo por WhatsApp o guárdalo en Drive.`,
-      acciones: [
-        { t: 'Respaldar', pri: true, fn: async () => { if (await compartirRespaldo(datos, hoy)) { setDatos((d) => ({ ...d, ultimoRespaldo: Date.now() })); toast('Respaldo listo') } } },
-        { t: 'Ahora no', fn: () => ocultar('respaldo', 3) },
-      ],
+      color: 'var(--accent)',
+      titulo: diasSinRespaldo === null ? 'Respalda tus datos' : `${diasSinRespaldo} días sin respaldo`,
+      texto: `${datos.pedidos.length} pedidos viven solo en este celular`,
+      accion: {
+        t: 'Respaldar',
+        fn: async () => {
+          if (await compartirRespaldo(datos, hoy)) {
+            setDatos((d) => ({ ...d, ultimoRespaldo: Date.now() }))
+            toast('Respaldo listo')
+          }
+        },
+      },
+      cerrar: () => ocultar('respaldo', 3),
     })
   if (instalar && visible('instalar'))
     avisos.push({
       id: 'instalar',
-      icono: 'down',
-      color: '#1F4FFF',
-      titulo: 'Instala Mi Ruta en tu pantalla de inicio',
-      texto: 'Se abre como una app y funciona sin internet.',
-      acciones: [
-        { t: 'Instalar', pri: true, fn: () => void instalar() },
-        { t: 'Ahora no', fn: () => ocultar('instalar', 7) },
-      ],
+      color: 'var(--mut-2)',
+      titulo: 'Instalar en tu pantalla de inicio',
+      texto: 'Se abre como app y funciona sin internet',
+      accion: { t: 'Instalar', fn: () => void instalar() },
+      cerrar: () => ocultar('instalar', 7),
     })
 
   let estado: string
-  if (lista) estado = C.listaEl && C.listaEl !== C.inicio ? `Lista el ${fechaCorta(C.listaEl)} · ya llevas ${clp(C.adelanto)} para la próxima` : 'Cubierta con el adelanto del mes anterior'
-  else if (pr.cuotaLista && pr.alcanza) estado = `Faltan ${clp(cfg.cuota - C.pagado)} · a tu ritmo, lista aprox. el ${fechaCorta(pr.cuotaLista)}`
-  else estado = `Faltan ${clp(cfg.cuota - C.pagado)} · a este ritmo no alcanza antes del ${fechaCorta(C.fin)}`
-  const diasObjetivo = daysBetween(hoy, C.objetivo)
+  const falta = clp(cfg.cuota - Math.max(0, C.pagado))
+  if (lista) estado = C.listaEl && C.listaEl !== C.inicio ? `Lista el ${fechaCorta(C.listaEl)} · llevas ${clp(C.adelanto)} adelantados para la próxima` : 'Cubierta con el adelanto del mes anterior'
+  else if (pr.estimado || !pr.cuotaLista) estado = `Faltan ${falta}`
+  else if (pr.alcanza) estado = `Faltan ${falta} · a tu ritmo, lista aprox. el ${fechaCorta(pr.cuotaLista)}`
+  else estado = `Faltan ${falta} · a este ritmo no alcanza antes del ${fechaCorta(C.fin)}`
 
   const masUrgente = m.estados.filter((e) => e.nivel !== 'sin').sort((a, b) => (a.falta ?? 0) - (b.falta ?? 0))[0]
+  const bolsillos: { key: BolsilloKey | 'bencina'; nombre: string; color: string; desc: string }[] = [
+    ...BOLSILLOS.slice(1),
+    { key: 'bencina', nombre: 'Bencina', color: COLOR_BENCINA, desc: 'Se aparta por cada km' },
+  ]
+  const mes = mesDe(C.inicio)
 
   return (
     <div className="screen">
-      <header className="top">
-        <div>
-          <span className="muted">{saludo()}</span>
-          <h1>Mi Ruta</h1>
-        </div>
-        <button className={'chip' + (activa ? ' on' : '')} type="button" onClick={jornada}>
-          <Icon n={activa ? 'stop' : 'play'} size={14} />
+      <header className="topbar">
+        <span className="brand">
+          <span className="brand-mark">
+            <i />
+          </span>
+          Mi Ruta
+        </span>
+        <button className={'chip jornada' + (activa ? ' on' : '')} type="button" onClick={jornada}>
+          <Icon n={activa ? 'stop' : 'play'} size={13} />
           {activa ? 'Terminar jornada' : 'Iniciar jornada'}
         </button>
       </header>
 
-      <section className="hero">
-        <span>Saldo total en tus bolsillos</span>
-        <b className="money hero-num">{clp(saldoTotal)}</b>
-        <span className="hero-free">
+      <section className="balance">
+        <span className="label">Saldo en tus bolsillos</span>
+        <div className="balance-num">{clp(saldoTotal)}</div>
+        <div className="balance-sub">
           Libre para gastar <b>{clp(r.saldos.personal)}</b>
-        </span>
-        <div className="hero-row">
-          <span>
-            Hoy <b>{clp(ingHoy)}</b> · {hoyPedidos.length} {hoyPedidos.length === 1 ? 'pedido' : 'pedidos'}
-          </span>
-          <span>
-            Este mes <b>{clp(C.ingreso)}</b>
-          </span>
+        </div>
+        <div className="inline-stats">
+          <div>
+            <span>Hoy</span>
+            <b>{clp(ingHoy)}</b>
+          </div>
+          <div>
+            <span>Pedidos hoy</span>
+            <b>{hoyPedidos.length}</b>
+          </div>
+          <div>
+            <span>{mes[0].toUpperCase() + mes.slice(1)}</span>
+            <b>{clp(C.ingreso)}</b>
+          </div>
         </div>
       </section>
 
-      <div className="quick">
+      <nav className="quick" aria-label="Acciones rápidas">
         <button type="button" onClick={() => abrir({ tipo: 'pedido' })}>
           <span>
             <Icon n="plus" />
           </span>
           Pedido
+        </button>
+        <button type="button" onClick={() => abrir({ tipo: 'descuento' })}>
+          <span>
+            <Icon n="minus" />
+          </span>
+          Descuento
         </button>
         <button type="button" onClick={() => abrir({ tipo: 'mov', mov: 'bencina' })}>
           <span>
@@ -210,9 +263,9 @@ export default function Inicio({ datos, r, m, abrir, instalar }: Ctx) {
           <span>
             <Icon n="bike" />
           </span>
-          Pagar cuota
+          Cuota
         </button>
-      </div>
+      </nav>
 
       {activa && (
         <section className="live">
@@ -231,121 +284,169 @@ export default function Inicio({ datos, r, m, abrir, instalar }: Ctx) {
       )}
 
       {avisos.length > 0 && (
-        <section className="avisos" aria-label="Pendientes">
-          {avisos.map((a) => (
-            <div key={a.id} className="aviso" style={{ ['--c' as string]: a.color }}>
-              <span className="bol-ico">
-                <Icon n={a.icono} size={20} />
-              </span>
-              <div className="grow">
-                <b>{a.titulo}</b>
-                {a.texto && <p>{a.texto}</p>}
-                <div className="aviso-acc">
-                  {a.acciones.map((x) => (
-                    <button key={x.t} type="button" className={'btn sm' + (x.pri ? ' primary' : '')} onClick={x.fn}>
-                      {x.t}
+        <section className="group" aria-label="Pendientes">
+          <div className="group-head">
+            <h3>Pendientes</h3>
+          </div>
+          <ul className="list">
+            {avisos.map((a) => (
+              <li key={a.id}>
+                <div className="aviso">
+                  <span className="aviso-dot" style={{ ['--c' as string]: a.color }} />
+                  <div>
+                    <b>{a.titulo}</b>
+                    {a.texto && <small>{a.texto}</small>}
+                  </div>
+                  <div className="aviso-acc">
+                    <button type="button" className="text-btn" onClick={a.accion.fn}>
+                      {a.accion.t}
                     </button>
-                  ))}
+                    {a.cerrar && (
+                      <button type="button" className="x-btn" onClick={a.cerrar} aria-label="Ocultar por ahora">
+                        <Icon n="x" size={16} />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            </div>
-          ))}
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 
-      <button className="card cuota-card" type="button" onClick={() => abrir({ tipo: 'bolsillo', key: 'cuota' })}>
-        <div className="row">
-          <span className="bol-ico" style={{ ['--c' as string]: BOLSILLOS[0].color }}>
-            <Icon n="bike" />
-          </span>
-          <span className="grow">
-            <b>Cuota de la moto</b>
-            <small className="muted">
-              {lista ? 'Lista: ahora gana más tu bolsillo' : diasObjetivo >= 0 ? `Meta: ${fechaCorta(C.objetivo)}` : 'Se pasó la fecha meta'} · se paga el {fechaCorta(addDays(C.fin, 1))}
-            </small>
-          </span>
-          <span className={'pill' + (lista ? ' ok' : '')}>{lista ? `${ph.pct}% adelanto` : `${Math.round(ph.pct)}% a cuota`}</span>
+      <section className="group">
+        <div className="group-head">
+          <h3>Cuota de la moto</h3>
+          <span className="muted small">se paga el {fechaCorta(addDays(C.fin, 1))}</span>
         </div>
-        <div className="cuota-nums">
-          <b className="money">{clp(Math.min(C.pagado, cfg.cuota))}</b>
-          <span className="muted">de {clp(cfg.cuota)}</span>
-        </div>
-        <div className="progress">
-          <i style={{ width: pct * 100 + '%' }} />
-          {cfg.cuota > 0 && <em style={{ left: Math.min(100, (cfg.diaObjetivo / (daysBetween(C.inicio, C.fin) + 1)) * 100) + '%' }} title="Fecha meta" />}
-        </div>
-        <small className="muted">{estado}</small>
-      </button>
-
-      <div className="bolsillos">
-        {[...BOLSILLOS.slice(1), { key: 'bencina' as const, nombre: 'Bencina', color: COLOR_BENCINA, desc: '' }].map((b) => (
-          <button key={b.key} className={'card bol' + (b.key === 'personal' ? ' wide' : '')} type="button" onClick={() => abrir({ tipo: 'bolsillo', key: b.key })} style={{ ['--c' as string]: b.color }}>
-            <span className="bol-ico">
-              <Icon n={ICONO_BOLSILLO[b.key]} size={20} />
-            </span>
-            <span className="bol-name">{b.nombre}</span>
-            <b className={'money' + (r.saldos[b.key] < 0 ? ' neg' : '')}>{clp(r.saldos[b.key])}</b>
-          </button>
-        ))}
-      </div>
-
-      <button className="card moto-card" type="button" onClick={() => abrir({ tipo: 'moto' })}>
-        <span className="bol-ico" style={{ ['--c' as string]: '#F28C28' }}>
-          <Icon n="wrench" />
-        </span>
-        <span className="grow">
-          <b>Mi moto{m.actual !== null ? ` · ${num(m.actual)} km` : ''}</b>
-          <small className="muted">
-            {m.actual === null
-              ? 'Anota el kilometraje y te aviso cuándo toca el aceite'
-              : masUrgente
-                ? `${masUrgente.nombre}: ${textoMantencion(masUrgente).toLowerCase()}`
-                : 'Marca tus últimas mantenciones para recibir avisos'}
-            {m.kmPorLitro ? ` · ${num(m.kmPorLitro, 1)} km/L` : ''}
-          </small>
-        </span>
-        <Icon n="right" size={18} />
-      </button>
-
-      <section className="card">
-        <div className="row">
-          <b className="grow">Esta semana</b>
-          <span className="muted">
-            {diasSemana} {diasSemana === 1 ? 'día' : 'días'} · {semana.length} pedidos
-          </span>
-        </div>
-        <div className="cuota-nums">
-          <b className="money">{clp(ingSemana)}</b>
-          <span className="muted">de {clp(cfg.metaSemanal)}</span>
-        </div>
-        <div className="progress green">
-          <i style={{ width: Math.min(100, cfg.metaSemanal ? (ingSemana / cfg.metaSemanal) * 100 : 0) + '%' }} />
-        </div>
-        <small className="muted">
-          {pr.estimado ? 'Con tu estimación semanal' : 'A tu ritmo'}, cierras {mesDe(C.inicio)} con unos <b>{clp(Math.round(pr.ingresoFinal / 1000) * 1000)}</b> de ingreso.
-        </small>
+        <button className="panel" type="button" onClick={() => abrir({ tipo: 'bolsillo', key: 'cuota' })}>
+          <div className="cuota-head">
+            <div className="cuota-nums">
+              <b className="money">{clp(Math.max(0, Math.min(C.pagado, cfg.cuota)))}</b>
+              <span className="muted">de {clp(cfg.cuota)}</span>
+            </div>
+            <span className={'pill' + (lista ? ' ok' : '')}>{lista ? `Lista · ${cfg.fase2.cuota}% adelanto` : `${Math.round(ph.pct)}% a cuota`}</span>
+          </div>
+          <div className={'progress' + (lista ? ' ok' : '')}>
+            <i style={{ width: pct * 100 + '%' }} />
+            {cfg.cuota > 0 && !lista && <em style={{ left: Math.min(100, (cfg.diaObjetivo / (daysBetween(C.inicio, C.fin) + 1)) * 100) + '%' }} title={`Meta: ${fechaCorta(C.objetivo)}`} />}
+          </div>
+          <span className="caption">{estado}</span>
+        </button>
       </section>
 
-      <div className="row section-head">
-        <h3>Últimos pedidos</h3>
-        <a href="#pedidos">Ver todos</a>
-      </div>
-      {ultimos.length ? (
-        <ul className="tx-list card">
-          {ultimos.map((p) => (
-            <PedidoFila key={p.id} p={p} r={r} abrir={abrir} conFecha={p.fecha !== hoy} />
+      <section className="group">
+        <div className="group-head">
+          <h3>Bolsillos</h3>
+        </div>
+        <ul className="list">
+          {bolsillos.map((b) => (
+            <li key={b.key}>
+              <button className="li" type="button" onClick={() => abrir({ tipo: 'bolsillo', key: b.key })}>
+                <span className="avatar dotted" style={{ ['--c' as string]: b.color }}>
+                  <i />
+                </span>
+                <span className="li-main">
+                  <b>{b.nombre}</b>
+                  <small>{b.desc}</small>
+                </span>
+                <span className="chev">
+                  <span className={'money' + (r.saldos[b.key] < 0 ? ' neg' : '')} style={r.saldos[b.key] < 0 ? undefined : { color: 'var(--ink)' }}>
+                    {clp(r.saldos[b.key])}
+                  </span>
+                  <Icon n="right" size={16} />
+                </span>
+              </button>
+            </li>
           ))}
         </ul>
-      ) : (
-        <div className="card empty-card">
-          <b>Aún no hay pedidos</b>
-          <p className="muted">Toca el botón + para registrar tu primer pedido, o importa los datos de tu app anterior en Ajustes.</p>
-          <a className="btn" href="#ajustes">
-            Importar datos
-          </a>
+      </section>
+
+      <section className="group">
+        <div className="group-head">
+          <h3>Esta semana</h3>
+          <span className="muted small">
+            {diasSemana} {diasSemana === 1 ? 'día' : 'días'} · {semana.length} {semana.length === 1 ? 'pedido' : 'pedidos'}
+          </span>
         </div>
-      )}
-      <p className="foot muted">
+        <div className="panel">
+          <div className="cuota-nums">
+            <b className="money">{clp(ingSemana)}</b>
+            <span className="muted">te llegó</span>
+          </div>
+          {hayPartes ? (
+            <>
+              <div className="split-bar">
+                {partesSemana
+                  .filter((x) => x.v > 0.5)
+                  .map((x) => (
+                    <i key={x.n} style={{ flex: x.v, background: x.c }} title={`${x.n}: ${clp(x.v)}`} />
+                  ))}
+              </div>
+              <ul className="split-leg">
+                {partesSemana.map((x) => (
+                  <li key={x.n}>
+                    <i style={{ background: x.c }} />
+                    <span>{x.n}</span>
+                    <b>{clp(x.v)}</b>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <span className="caption">Cuando registres pedidos verás cuánto fue a la cuota, para ti, al ahorro, a inversión y a mantención.</span>
+          )}
+        </div>
+      </section>
+
+      <section className="group">
+        <ul className="list">
+          <li>
+            <button className="li" type="button" onClick={() => abrir({ tipo: 'moto' })}>
+              <span className="avatar soft">
+                <Icon n="wrench" size={18} />
+              </span>
+              <span className="li-main">
+                <b>Mi moto{m.actual !== null ? ` · ${num(m.actual)} km` : ''}</b>
+                <small>
+                  {m.actual === null
+                    ? 'Anota el kilometraje y te aviso las mantenciones'
+                    : masUrgente
+                      ? `${masUrgente.nombre}: ${textoMantencion(masUrgente).toLowerCase()}`
+                      : 'Marca tus últimas mantenciones para recibir avisos'}
+                </small>
+              </span>
+              <span className="chev">
+                {m.kmPorLitro ? <small className="muted">{num(m.kmPorLitro, 1)} km/L</small> : null}
+                <Icon n="right" size={16} />
+              </span>
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <section className="group">
+        <div className="group-head">
+          <h3>Actividad reciente</h3>
+          <a href="#pedidos">Ver todo</a>
+        </div>
+        {actividad.length ? (
+          <ul className="list">
+            {actividad.map((x) =>
+              x.p ? <PedidoFila key={x.p.id} p={x.p} r={r} abrir={abrir} conFecha={x.fecha !== hoy} /> : <DescuentoFila key={x.d!.id} d={x.d!} abrir={abrir} conFecha={x.fecha !== hoy} />,
+            )}
+          </ul>
+        ) : (
+          <div className="panel empty-card">
+            <b>Aún no hay pedidos</b>
+            <p className="muted">Toca + para registrar tu primer pedido, o importa tus datos en Ajustes.</p>
+            <a className="btn" href="#ajustes">
+              Importar datos
+            </a>
+          </div>
+        )}
+      </section>
+      <p className="foot">
         {fechaLarga(hoy)} · ciclo {fechaCorta(C.inicio)} – {fechaCorta(C.fin)}
       </p>
     </div>

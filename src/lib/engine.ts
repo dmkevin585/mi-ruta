@@ -29,6 +29,16 @@ export interface Movimiento {
   nota: string
 }
 
+/** Descuento suelto: el semanal de PedidosYa o el del día en Uber. Esa plata nunca llega a tus manos. */
+export interface Descuento {
+  id: string
+  app: App
+  monto: number
+  fecha: string
+  hora: string
+  nota: string
+}
+
 export interface Mantencion {
   id: string
   nombre: string
@@ -44,42 +54,36 @@ export interface Config {
   pctMin: number // % mínimo a la cuota en modo auto
   pctMax: number // % máximo a la cuota en modo auto
   semanaEstimada: number // ingreso bruto semanal estimado, se usa mientras no hay historial
-  metaSemanal: number
   costoKmModo: 'auto' | 'fijo'
   costoKm: number
   fase1: Pcts // mientras falta la cuota
   fase2: Pcts // cuota lista: 'cuota' = adelanto para la próxima
-  impuestoModo: 'auto' | 'manual' | 'pendiente' // pendiente = aún no responde cómo anota el monto
-  impuestoPct: number // retención de boletas de honorarios (15,25% en 2026)
-  impuestoEnPropina: boolean
   mantenciones: Mantencion[]
 }
 
 export const BOLSILLOS: { key: BolsilloKey; nombre: string; color: string; desc: string }[] = [
-  { key: 'cuota', nombre: 'Cuota moto', color: '#1F4FFF', desc: 'Para pagar la moto' },
-  { key: 'personal', nombre: 'Personal', color: '#00A88F', desc: 'Tu sueldo, libre' },
-  { key: 'mant', nombre: 'Mantención', color: '#F28C28', desc: 'Aceite, cadena, frenos' },
-  { key: 'ahorro', nombre: 'Ahorro', color: '#7B5CFF', desc: 'No se toca' },
-  { key: 'inv', nombre: 'Inversión', color: '#E5487D', desc: 'Para crecer' },
+  { key: 'cuota', nombre: 'Cuota moto', color: '#3049C9', desc: 'Para pagar la moto' },
+  { key: 'personal', nombre: 'Personal', color: '#0E7A63', desc: 'Lo que ganas, libre para gastar' },
+  { key: 'mant', nombre: 'Mantención', color: '#C2691B', desc: 'Aceite, cadena, frenos, neumáticos' },
+  { key: 'ahorro', nombre: 'Ahorro', color: '#6A55C9', desc: 'No se toca' },
+  { key: 'inv', nombre: 'Inversión', color: '#B83F75', desc: 'Para crecer: equipo, otra moto' },
 ]
-export const COLOR_BENCINA = '#E2B100'
+export const COLOR_BENCINA = '#C8970B'
 
 export const DEFAULT_CONFIG: Config = {
   cuota: 160000,
   diaCorte: 1,
-  modoCuota: 'auto',
+  modoCuota: 'fijo',
   diaObjetivo: 21,
   pctMin: 55,
   pctMax: 85,
   semanaEstimada: 90000,
-  metaSemanal: 90000,
   costoKmModo: 'auto',
   costoKm: 46.01,
-  fase1: { cuota: 72, personal: 15, mant: 8, ahorro: 5, inv: 0 },
-  fase2: { cuota: 15, personal: 40, mant: 10, ahorro: 20, inv: 15 },
-  impuestoModo: 'pendiente',
-  impuestoPct: 15.25,
-  impuestoEnPropina: false,
+  // juntando cuota: 80% a la cuota (lista en 2 a 3 semanas con $80–100 mil semanales) y todas las demás reciben algo
+  fase1: { cuota: 80, personal: 8, mant: 4, ahorro: 4, inv: 4 },
+  // cuota lista: solo 20% adelanta la próxima y el resto se reparte equilibrado
+  fase2: { cuota: 20, personal: 30, mant: 15, ahorro: 20, inv: 15 },
   mantenciones: [
     { id: 'aceite', nombre: 'Cambio de aceite', cadaKm: 1500, ultimoKm: null },
     { id: 'cadena', nombre: 'Lubricar y tensar cadena', cadaKm: 500, ultimoKm: null },
@@ -112,13 +116,6 @@ export function cicloDe(fecha: string, diaCorte: number) {
 
 /* ---------- pedidos ---------- */
 export const ingreso = (p: Pedido) => (p.monto || 0) + (p.propina || 0) + (p.bono || 0) - (p.descuento || 0)
-
-/** Impuesto retenido de un pedido cuando el monto se anota antes del impuesto (modo auto). */
-export function impuestoDe(cfg: Config, monto: number, bono: number, propina: number) {
-  if (cfg.impuestoModo !== 'auto') return 0
-  const base = (monto || 0) + (bono || 0) + (cfg.impuestoEnPropina ? propina || 0 : 0)
-  return Math.round((base * (cfg.impuestoPct || 0)) / 100)
-}
 export const ordenar = (ps: Pedido[]) => [...ps].sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))
 
 /** Costo de bencina por km: real (cargas ÷ km entre la primera y la última carga) o fijo. */
@@ -158,8 +155,9 @@ export interface Ciclo {
   pagado: number // cuota juntada (incluye arrastre)
   adelanto: number // juntado en fase 2 para el próximo ciclo
   listaEl: string | null
-  ingreso: number
+  ingreso: number // lo que te llegó: pedidos menos descuentos
   neto: number
+  descuentos: number // descuentos sueltos del ciclo
   pedidos: number
   dias: string[]
 }
@@ -197,76 +195,104 @@ function repartirResto(monto: number, base: Pcts, out: Asignacion) {
   for (const k of keys) out[k] += (monto * base[k]) / total
 }
 
-export function calcular(cfg: Config, pedidos: Pedido[], movs: Movimiento[]) {
-  const ck = costoKm(cfg, pedidos, movs).usado
-  const asign: Record<string, Asignacion> = {}
-  const ciclos: Record<string, Ciclo> = {}
-  const historial: { fecha: string; neto: number }[] = []
-  let actual: Ciclo | null = null
+function nuevoCiclo(cfg: Config, fecha: string, traer: number): Ciclo {
+  const c = cicloDe(fecha, cfg.diaCorte)
+  const arrastre = clamp(traer, 0, cfg.cuota)
+  return {
+    inicio: c.inicio,
+    fin: c.fin,
+    objetivo: addDays(c.inicio, Math.max(1, cfg.diaObjetivo) - 1),
+    arrastre,
+    pagado: arrastre,
+    adelanto: Math.max(0, traer - arrastre),
+    listaEl: arrastre >= cfg.cuota && cfg.cuota > 0 ? c.inicio : null,
+    ingreso: 0,
+    neto: 0,
+    descuentos: 0,
+    pedidos: 0,
+    dias: [],
+  }
+}
 
-  for (const p of ordenar(pedidos)) {
-    const c = cicloDe(p.fecha, cfg.diaCorte)
-    if (!actual || actual.inicio !== c.inicio) {
-      const traer: number = actual ? actual.adelanto : 0
-      const arrastre = Math.min(traer, cfg.cuota)
-      actual = {
-        inicio: c.inicio,
-        fin: c.fin,
-        objetivo: addDays(c.inicio, Math.max(1, cfg.diaObjetivo) - 1),
-        arrastre,
-        pagado: arrastre,
-        adelanto: traer - arrastre,
-        listaEl: arrastre >= cfg.cuota && cfg.cuota > 0 ? c.inicio : null,
-        ingreso: 0,
-        neto: 0,
-        pedidos: 0,
-        dias: [],
-      }
-      ciclos[c.inicio] = actual
-    }
-    const C = actual
-    const g = ingreso(p)
-    const bencina = Math.min(Math.max(g, 0), (p.km || 0) * ck)
-    const neto = Math.max(0, g - bencina)
-    const a: Asignacion = { bencina, neto, cuota: 0, adelanto: 0, personal: 0, mant: 0, ahorro: 0, inv: 0, fase: 1, pctCuota: 0 }
-
-    const falta = cfg.cuota - C.pagado
-    let n1 = 0
-    let n2 = neto
-    let pct = 0
-    if (falta > 0) {
-      pct = pctCuotaFase1(cfg, falta, p.fecha, C.objetivo, netoDiarioEsperado(cfg, historial, p.fecha))
+/** Reparte un monto neto (negativo para un descuento) según la fase del ciclo. */
+function repartir(cfg: Config, C: Ciclo, neto: number, fecha: string, historial: { fecha: string; neto: number }[], a: Asignacion) {
+  const falta = cfg.cuota - C.pagado
+  let n1 = 0
+  let n2 = neto
+  let pct = 0
+  if (falta > 0) {
+    pct = pctCuotaFase1(cfg, falta, fecha, C.objetivo, netoDiarioEsperado(cfg, historial, fecha))
+    if (neto < 0) {
+      n1 = neto // un descuento mientras se junta la cuota se resta con los % de la fase 1
+      n2 = 0
+    } else {
       const necesario = pct > 0 ? falta / (pct / 100) : Infinity
       n1 = Math.min(neto, necesario)
       n2 = neto - n1
     }
-    // parte en fase 1
-    a.cuota = (n1 * pct) / 100
-    repartirResto(n1 - a.cuota, cfg.fase1, a)
-    // parte en fase 2 (cuota ya cubierta)
-    if (n2 > 0) {
-      a.adelanto = (n2 * cfg.fase2.cuota) / 100
-      a.personal += (n2 * cfg.fase2.personal) / 100
-      a.mant += (n2 * cfg.fase2.mant) / 100
-      a.ahorro += (n2 * cfg.fase2.ahorro) / 100
-      a.inv += (n2 * cfg.fase2.inv) / 100
-      a.fase = n1 > 0 ? 1 : 2
-    }
-    a.pctCuota = neto ? ((a.cuota + a.adelanto) / neto) * 100 : 0
+  }
+  a.cuota = (n1 * pct) / 100
+  repartirResto(n1 - a.cuota, cfg.fase1, a)
+  if (n2 !== 0) {
+    a.adelanto = (n2 * cfg.fase2.cuota) / 100
+    a.personal += (n2 * cfg.fase2.personal) / 100
+    a.mant += (n2 * cfg.fase2.mant) / 100
+    a.ahorro += (n2 * cfg.fase2.ahorro) / 100
+    a.inv += (n2 * cfg.fase2.inv) / 100
+  }
+  a.fase = n1 !== 0 || (neto === 0 && falta > 0) ? 1 : 2
+  a.pctCuota = neto ? ((a.cuota + a.adelanto) / neto) * 100 : 0
+  C.pagado += a.cuota
+  C.adelanto += a.adelanto
+  if (!C.listaEl && C.pagado >= cfg.cuota - 0.5 && cfg.cuota > 0) C.listaEl = fecha
+}
 
-    C.pagado += a.cuota
-    C.adelanto += a.adelanto
-    if (!C.listaEl && C.pagado >= cfg.cuota - 0.5 && cfg.cuota > 0) C.listaEl = p.fecha
-    C.ingreso += g
-    C.neto += neto
-    C.pedidos++
-    if (!C.dias.includes(p.fecha)) C.dias.push(p.fecha)
-    historial.push({ fecha: p.fecha, neto })
-    asign[p.id] = a
+export function calcular(cfg: Config, pedidos: Pedido[], movs: Movimiento[], descuentos: Descuento[] = []) {
+  const ck = costoKm(cfg, pedidos, movs).usado
+  const asign: Record<string, Asignacion> = {}
+  const asignDesc: Record<string, Asignacion> = {}
+  const ciclos: Record<string, Ciclo> = {}
+  const historial: { fecha: string; neto: number }[] = []
+  let actual: Ciclo | null = null
+
+  type Evento = { clave: string; fecha: string; p?: Pedido; d?: Descuento }
+  const eventos: Evento[] = [
+    ...pedidos.map((p) => ({ clave: p.fecha + p.hora + '0', fecha: p.fecha, p })),
+    ...descuentos.map((d) => ({ clave: d.fecha + d.hora + '1', fecha: d.fecha, d })),
+  ].sort((a, b) => a.clave.localeCompare(b.clave))
+
+  for (const ev of eventos) {
+    const c = cicloDe(ev.fecha, cfg.diaCorte)
+    if (!actual || actual.inicio !== c.inicio) {
+      actual = nuevoCiclo(cfg, ev.fecha, actual ? actual.adelanto : 0)
+      ciclos[c.inicio] = actual
+    }
+    const C = actual
+    const a: Asignacion = { bencina: 0, neto: 0, cuota: 0, adelanto: 0, personal: 0, mant: 0, ahorro: 0, inv: 0, fase: 1, pctCuota: 0 }
+    if (ev.p) {
+      const p = ev.p
+      const g = ingreso(p)
+      a.bencina = Math.min(Math.max(g, 0), (p.km || 0) * ck)
+      a.neto = Math.max(0, g - a.bencina)
+      repartir(cfg, C, a.neto, p.fecha, historial, a)
+      C.ingreso += g
+      C.pedidos++
+      if (!C.dias.includes(p.fecha)) C.dias.push(p.fecha)
+      asign[p.id] = a
+    } else if (ev.d) {
+      const d = ev.d
+      a.neto = -Math.max(0, d.monto || 0)
+      repartir(cfg, C, a.neto, d.fecha, historial, a)
+      C.ingreso += a.neto
+      C.descuentos -= a.neto
+      asignDesc[d.id] = a
+    }
+    C.neto += a.neto
+    historial.push({ fecha: ev.fecha, neto: a.neto })
   }
 
   const asignado = { bencina: 0, cuota: 0, adelanto: 0, personal: 0, mant: 0, ahorro: 0, inv: 0 }
-  for (const a of Object.values(asign)) {
+  for (const a of [...Object.values(asign), ...Object.values(asignDesc)]) {
     asignado.bencina += a.bencina
     asignado.cuota += a.cuota
     asignado.adelanto += a.adelanto
@@ -289,7 +315,7 @@ export function calcular(cfg: Config, pedidos: Pedido[], movs: Movimiento[]) {
     ahorro: asignado.ahorro - gastado.ahorro,
     inv: asignado.inv - gastado.inv,
   }
-  return { costoKm: ck, asign, ciclos, asignado, gastado, saldos, historial }
+  return { costoKm: ck, asign, asignDesc, ciclos, asignado, gastado, saldos, historial }
 }
 
 export type Resultado = ReturnType<typeof calcular>
@@ -299,21 +325,7 @@ export function cicloActual(cfg: Config, r: Resultado, hoy: string): Ciclo {
   const c = cicloDe(hoy, cfg.diaCorte)
   if (r.ciclos[c.inicio]) return r.ciclos[c.inicio]
   const prev = Object.keys(r.ciclos).filter((k) => k < c.inicio).sort().pop()
-  const traer = prev ? r.ciclos[prev].adelanto : 0
-  const arrastre = Math.min(traer, cfg.cuota)
-  return {
-    inicio: c.inicio,
-    fin: c.fin,
-    objetivo: addDays(c.inicio, Math.max(1, cfg.diaObjetivo) - 1),
-    arrastre,
-    pagado: arrastre,
-    adelanto: traer - arrastre,
-    listaEl: arrastre >= cfg.cuota && cfg.cuota > 0 ? c.inicio : null,
-    ingreso: 0,
-    neto: 0,
-    pedidos: 0,
-    dias: [],
-  }
+  return nuevoCiclo(cfg, hoy, prev ? r.ciclos[prev].adelanto : 0)
 }
 
 /** % que iría hoy a la cuota con un pedido nuevo (para mostrar en Inicio). */
@@ -325,32 +337,34 @@ export function pctHoy(cfg: Config, r: Resultado, hoy: string) {
 }
 
 /** Semanas del ciclo (de 7 días desde el inicio) con lo que fue a cuota y a lo demás. */
-export function semanasCiclo(C: Ciclo, pedidos: Pedido[], r: Resultado) {
+export function semanasCiclo(C: Ciclo, pedidos: Pedido[], r: Resultado, descuentos: Descuento[] = []) {
   const n = Math.ceil((daysBetween(C.inicio, C.fin) + 1) / 7)
   const semanas = Array.from({ length: n }, (_, i) => {
     const desde = addDays(C.inicio, i * 7)
     const hasta = i === n - 1 ? C.fin : addDays(desde, 6)
-    return { n: i + 1, desde, hasta, ingreso: 0, bencina: 0, cuota: 0, adelanto: 0, personal: 0, otros: 0, pedidos: 0 }
+    return { n: i + 1, desde, hasta, ingreso: 0, bencina: 0, cuota: 0, adelanto: 0, personal: 0, ahorro: 0, inv: 0, mant: 0, pedidos: 0 }
   })
-  for (const p of pedidos) {
-    if (p.fecha < C.inicio || p.fecha > C.fin) continue
-    const i = Math.min(n - 1, Math.floor(daysBetween(C.inicio, p.fecha) / 7))
-    const a = r.asign[p.id]
-    const s = semanas[i]
-    s.ingreso += ingreso(p)
-    s.pedidos++
-    if (!a) continue
+  const sumar = (fecha: string, monto: number, a: Asignacion | undefined, esPedido: boolean) => {
+    if (fecha < C.inicio || fecha > C.fin) return
+    const s = semanas[Math.min(n - 1, Math.floor(daysBetween(C.inicio, fecha) / 7))]
+    s.ingreso += monto
+    if (esPedido) s.pedidos++
+    if (!a) return
     s.bencina += a.bencina
     s.cuota += a.cuota
     s.adelanto += a.adelanto
     s.personal += a.personal
-    s.otros += a.mant + a.ahorro + a.inv
+    s.ahorro += a.ahorro
+    s.inv += a.inv
+    s.mant += a.mant
   }
+  for (const p of pedidos) sumar(p.fecha, ingreso(p), r.asign[p.id], true)
+  for (const d of descuentos) sumar(d.fecha, -d.monto, r.asignDesc[d.id], false)
   return semanas
 }
 
 /** Proyección del ciclo a tu ritmo: ingreso al cierre y fecha aproximada en que la cuota queda lista. */
-export function proyeccion(cfg: Config, r: Resultado, pedidos: Pedido[], hoy: string) {
+export function proyeccion(cfg: Config, r: Resultado, pedidos: Pedido[], hoy: string, descuentos: Descuento[] = []) {
   const C = cicloActual(cfg, r, hoy)
   const primero = pedidos.reduce<string | null>((m, p) => (m === null || p.fecha < m ? p.fecha : m), null)
   let brutoDia = cfg.semanaEstimada / 7
@@ -361,8 +375,9 @@ export function proyeccion(cfg: Config, r: Resultado, pedidos: Pedido[], hoy: st
     if (span >= 7) {
       const desde = addDays(hoy, -(span - 1))
       const ult = pedidos.filter((p) => p.fecha >= desde && p.fecha <= hoy)
-      brutoDia = ult.reduce((a, p) => a + ingreso(p), 0) / span
-      netoDia = ult.reduce((a, p) => a + (r.asign[p.id]?.neto ?? ingreso(p)), 0) / span
+      const desc = descuentos.filter((d) => d.fecha >= desde && d.fecha <= hoy).reduce((a, d) => a + d.monto, 0)
+      brutoDia = (ult.reduce((a, p) => a + ingreso(p), 0) - desc) / span
+      netoDia = r.historial.filter((h) => h.fecha >= desde && h.fecha <= hoy).reduce((a, h) => a + h.neto, 0) / span
       estimado = false
     }
   }

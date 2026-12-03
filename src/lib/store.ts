@@ -1,6 +1,6 @@
 // Guardado en el teléfono (localStorage) + importar/exportar respaldo.
 import { useSyncExternalStore } from 'react'
-import { DEFAULT_CONFIG, type Config, type Movimiento, type Pedido, type Pcts } from './engine'
+import { DEFAULT_CONFIG, type Config, type Descuento, type Movimiento, type Pedido, type Pcts } from './engine'
 import type { Lectura } from './moto'
 
 export interface Jornada {
@@ -11,7 +11,9 @@ export interface Jornada {
 
 export interface Datos {
   version: 2
+  rev: number // revisión de los datos, para migraciones que corren una sola vez
   pedidos: Pedido[]
+  descuentos: Descuento[] // descuentos sueltos (semanal de PedidosYa, del día en Uber)
   movimientos: Movimiento[]
   jornadas: Jornada[]
   lecturas: Lectura[] // kilometraje de la moto anotado a mano
@@ -22,11 +24,14 @@ export interface Datos {
 
 // La clave no cambia entre versiones: así la app actualizada lee los datos que ya tenías.
 const KEY = 'mi-ruta-v2'
-const vacio = (): Datos => ({ version: 2, pedidos: [], movimientos: [], jornadas: [], lecturas: [], config: structuredClone(DEFAULT_CONFIG), ultimoRespaldo: null, avisos: {} })
+export const REV = 3
+const vacio = (): Datos => ({ version: 2, rev: REV, pedidos: [], descuentos: [], movimientos: [], jornadas: [], lecturas: [], config: structuredClone(DEFAULT_CONFIG), ultimoRespaldo: null, avisos: {} })
 
-export function mergeConfig(c: Partial<Config> | undefined): Config {
+export function mergeConfig(entrada: Partial<Config> | undefined): Config {
   const d = structuredClone(DEFAULT_CONFIG)
-  if (!c) return d
+  if (!entrada) return d
+  // quita opciones que ya no existen (el impuesto automático de la versión 2.0)
+  const { impuestoModo: _a, impuestoPct: _b, impuestoEnPropina: _c, metaSemanal: _d, ...c } = entrada as Partial<Config> & Record<string, unknown>
   return {
     ...d,
     ...c,
@@ -38,13 +43,31 @@ export function mergeConfig(c: Partial<Config> | undefined): Config {
 
 /** Completa con valores por defecto lo que falte (datos de versiones anteriores o respaldos). */
 export function normalizar(j: Partial<Datos> & Record<string, unknown>): Datos {
+  let pedidos: Pedido[] = Array.isArray(j.pedidos) ? j.pedidos : []
+  let config = mergeConfig(j.config)
+  if (typeof j.rev !== 'number' || j.rev < 3) {
+    // 1) Los descuentos pasan a ser solo manuales: se quitan los que calculó el impuesto automático (existió desde el 2 dic 2026).
+    const viejo = (j.config || {}) as Record<string, unknown>
+    if (viejo.impuestoModo === 'auto') {
+      const pct = typeof viejo.impuestoPct === 'number' ? viejo.impuestoPct : 15.25
+      const enPropina = viejo.impuestoEnPropina === true
+      pedidos = pedidos.map((p) => {
+        const auto = Math.round((((p.monto || 0) + (p.bono || 0) + (enPropina ? p.propina || 0 : 0)) * pct) / 100)
+        return p.fecha >= '2026-12-02' && p.descuento > 0 && p.descuento === auto ? { ...p, descuento: 0 } : p
+      })
+    }
+    // 2) Nuevo reparto pedido por el usuario: 80% a la cuota hasta completarla, después 20% de adelanto y el resto equilibrado.
+    config = { ...config, modoCuota: 'fijo', fase1: { ...DEFAULT_CONFIG.fase1 }, fase2: { ...DEFAULT_CONFIG.fase2 } }
+  }
   return {
     version: 2,
-    pedidos: Array.isArray(j.pedidos) ? j.pedidos : [],
+    rev: REV,
+    pedidos,
+    descuentos: Array.isArray(j.descuentos) ? j.descuentos : [],
     movimientos: Array.isArray(j.movimientos) ? j.movimientos : [],
     jornadas: Array.isArray(j.jornadas) ? j.jornadas : [],
     lecturas: Array.isArray(j.lecturas) ? j.lecturas : [],
-    config: mergeConfig(j.config),
+    config,
     ultimoRespaldo: typeof j.ultimoRespaldo === 'number' ? j.ultimoRespaldo : null,
     avisos: j.avisos && typeof j.avisos === 'object' ? (j.avisos as Record<string, string>) : {},
   }
@@ -54,7 +77,11 @@ function cargar(): Datos {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return vacio()
-    return normalizar(JSON.parse(raw))
+    const j = JSON.parse(raw)
+    const d = normalizar(j)
+    // si hubo migración, se guarda de inmediato para que corra una sola vez
+    if (j.rev !== REV) localStorage.setItem(KEY, JSON.stringify(d))
+    return d
   } catch {
     return vacio()
   }
@@ -153,6 +180,7 @@ function pick(r: Record<string, unknown>, keys: string[]) {
 
 export interface Importado {
   pedidos: Pedido[]
+  descuentos?: Descuento[]
   movimientos?: Movimiento[]
   lecturas?: Lectura[]
   jornadas?: Jornada[]
@@ -166,6 +194,7 @@ export function parsearImport(texto: string): Importado {
   let config: Config | undefined
   let lecturas: Lectura[] | undefined
   let jornadas: Jornada[] | undefined
+  let descuentos: Descuento[] | undefined
   if (/^[[{]/.test(t)) {
     const j = JSON.parse(t)
     if (Array.isArray(j)) filas = j
@@ -183,6 +212,10 @@ export function parsearImport(texto: string): Importado {
           fecha: normFecha(m.fecha) || '',
           nota: String(m.nota || ''),
         })).filter((m: Movimiento) => m.fecha)
+      if (Array.isArray(j.descuentos))
+        descuentos = j.descuentos
+          .filter((d: Descuento) => d && normFecha(d.fecha) && num(d.monto) > 0)
+          .map((d: Descuento) => ({ id: String(d.id || nuevoId()), app: d.app === 'uber' ? 'uber' : 'pya', monto: num(d.monto), fecha: normFecha(d.fecha) as string, hora: d.hora || '12:00', nota: String(d.nota || '') }))
       if (Array.isArray(j.lecturas)) lecturas = j.lecturas.filter((l: Lectura) => l && normFecha(l.fecha) && num(l.km) > 0)
       if (Array.isArray(j.jornadas)) jornadas = j.jornadas.filter((x: Jornada) => x && typeof x.inicio === 'number')
       const c = j.config || j.cfg
@@ -221,7 +254,7 @@ export function parsearImport(texto: string): Importado {
       hora: hm ? `${pad(hm[1])}:${hm[2]}` : '12:00',
     })
   })
-  return { pedidos, movimientos, lecturas, jornadas, config }
+  return { pedidos, descuentos, movimientos, lecturas, jornadas, config }
 }
 
 export const sumaPcts = (p: Pcts) => p.cuota + p.personal + p.mant + p.ahorro + p.inv

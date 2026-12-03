@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { calcular, type BolsilloKey, type Movimiento, type Pedido } from './lib/engine'
+import { calcular, type BolsilloKey, type Descuento, type Movimiento, type Pedido } from './lib/engine'
 import { motoInfo } from './lib/moto'
 import { pedirAlmacenamientoPersistente, useDatos } from './lib/store'
 import Inicio from './screens/Inicio'
@@ -10,6 +10,7 @@ import PedidoSheet from './components/PedidoSheet'
 import MovimientoSheet from './components/MovimientoSheet'
 import BolsilloSheet from './components/BolsilloSheet'
 import MotoSheet from './components/MotoSheet'
+import DescuentoSheet from './components/DescuentoSheet'
 import { Icon } from './components/Icon'
 
 export type Tab = 'inicio' | 'pedidos' | 'resumen' | 'ajustes'
@@ -18,6 +19,7 @@ export type Abierto =
   | { tipo: 'mov'; mov: Movimiento['tipo']; bolsillo?: BolsilloKey; editar?: Movimiento; monto?: number }
   | { tipo: 'bolsillo'; key: BolsilloKey | 'bencina' }
   | { tipo: 'moto' }
+  | { tipo: 'descuento'; editar?: Descuento }
   | null
 
 const TABS: Tab[] = ['inicio', 'pedidos', 'resumen', 'ajustes']
@@ -47,7 +49,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>(tabDeHash)
   const [abierto, setAbierto] = useState<Abierto>(null)
   const [evInstalar, setEvInstalar] = useState<EventoInstalar | null>(null)
-  const r = useMemo(() => calcular(datos.config, datos.pedidos, datos.movimientos), [datos])
+  const r = useMemo(() => calcular(datos.config, datos.pedidos, datos.movimientos, datos.descuentos), [datos])
   const m = useMemo(() => motoInfo(datos.config, datos.pedidos, datos.movimientos, datos.lecturas), [datos])
 
   useEffect(() => {
@@ -121,6 +123,7 @@ export default function App() {
       )}
       {abierto?.tipo === 'bolsillo' && <BolsilloSheet k={abierto.key} {...ctx} cerrar={() => setAbierto(null)} />}
       {abierto?.tipo === 'moto' && <MotoSheet {...ctx} cerrar={() => setAbierto(null)} />}
+      {abierto?.tipo === 'descuento' && <DescuentoSheet editar={abierto.editar} datos={datos} r={r} cerrar={() => setAbierto(null)} />}
       <div id="toast" className="toast" role="status" />
     </>
   )

@@ -46,7 +46,7 @@ export default function MotoSheet({ m, cerrar }: Ctx & { cerrar: () => void }) {
 
   return (
     <Sheet titulo="Mi moto" cerrar={cerrar}>
-      <div className="bol-hero" style={{ ['--c' as string]: '#F28C28' }}>
+      <div className="bol-hero" style={{ ['--c' as string]: '#C2691B' }}>
         <span className="bol-ico">
           <Icon n="bike" />
         </span>

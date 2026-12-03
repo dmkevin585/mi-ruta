@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { impuestoDe, ingreso, ordenar, type App, type Pedido, type Resultado } from '../lib/engine'
+import { ingreso, ordenar, type App, type Pedido, type Resultado } from '../lib/engine'
 import { nuevoId, setDatos, type Datos } from '../lib/store'
 import { ahoraHM, clp, hoyISO, num } from '../lib/format'
 import { toast } from '../App'
@@ -8,9 +8,7 @@ import { Confirmar, Sheet } from './Sheet'
 const n = (s: string) => parseFloat(s.replace(',', '.')) || 0
 
 export default function PedidoSheet({ pedido, r, datos, cerrar }: { pedido?: Pedido; r: Resultado; datos: Datos; cerrar: () => void }) {
-  const cfg = datos.config
   const editando = !!pedido
-  const auto = cfg.impuestoModo === 'auto'
   const ultimo = ordenar(datos.pedidos).pop()
   const montoRef = useRef<HTMLInputElement>(null)
 
@@ -20,20 +18,13 @@ export default function PedidoSheet({ pedido, r, datos, cerrar }: { pedido?: Ped
   const [minutos, setMinutos] = useState(pedido?.minutos ? String(pedido.minutos) : '')
   const [propina, setPropina] = useState(pedido?.propina ? String(pedido.propina) : '')
   const [bono, setBono] = useState(pedido?.bono ? String(pedido.bono) : '')
-  // en modo automático el impuesto se calcula solo; impManual guarda un valor escrito a mano
-  const [impManual, setImpManual] = useState<string | null>(() => {
-    if (!pedido) return null
-    if (!auto) return pedido.descuento ? String(pedido.descuento) : ''
-    return pedido.descuento === impuestoDe(cfg, pedido.monto, pedido.bono, pedido.propina) ? null : String(pedido.descuento)
-  })
+  const [descuento, setDescuento] = useState(pedido?.descuento ? String(pedido.descuento) : '')
   const [fecha, setFecha] = useState(pedido?.fecha || hoyISO())
   const [hora, setHora] = useState(pedido?.hora || ahoraHM())
-  const [extra, setExtra] = useState(!!(pedido && (pedido.propina || pedido.bono)))
+  const [extra, setExtra] = useState(!!(pedido && (pedido.propina || pedido.bono || pedido.descuento)))
   const [confirmar, setConfirmar] = useState(false)
   const [guardados, setGuardados] = useState(0)
 
-  const impAuto = impuestoDe(cfg, n(monto), n(bono), n(propina))
-  const impuesto = impManual === null ? impAuto : n(impManual)
   const p: Pedido = {
     id: pedido?.id || nuevoId(),
     app,
@@ -42,7 +33,7 @@ export default function PedidoSheet({ pedido, r, datos, cerrar }: { pedido?: Ped
     minutos: n(minutos),
     propina: n(propina),
     bono: n(bono),
-    descuento: Math.max(0, impuesto),
+    descuento: Math.max(0, Math.round(n(descuento))),
     fecha,
     hora,
   }
@@ -68,7 +59,7 @@ export default function PedidoSheet({ pedido, r, datos, cerrar }: { pedido?: Ped
     setMinutos('')
     setPropina('')
     setBono('')
-    setImpManual(auto ? null : '')
+    setDescuento('')
     if (fecha === hoyISO()) setHora(ahoraHM())
     montoRef.current?.focus()
   }
@@ -111,7 +102,7 @@ export default function PedidoSheet({ pedido, r, datos, cerrar }: { pedido?: Ped
         </div>
 
         <label className="amount">
-          <span>{auto ? 'Monto del pedido (antes del impuesto)' : 'Monto del pedido'}</span>
+          <span>Monto del pedido</span>
           <div>
             <em>$</em>
             <input ref={montoRef} id="p-monto" type="number" inputMode="numeric" min="0" value={monto} onChange={(e) => setMonto(e.target.value)} placeholder="0" autoFocus={!editando} />
@@ -121,17 +112,20 @@ export default function PedidoSheet({ pedido, r, datos, cerrar }: { pedido?: Ped
         <div className="grid2">
           {campo('p-km', 'Kilómetros', km, setKm, true)}
           {campo('p-minutos', 'Tiempo (min)', minutos, setMinutos)}
-          {!auto && campo('p-desc', 'Impuesto retenido', impManual ?? '', (s) => setImpManual(s))}
         </div>
 
         {extra ? (
-          <div className="grid2">
-            {campo('p-propina', 'Propina', propina, setPropina)}
-            {campo('p-bono', 'Bono', bono, setBono)}
-          </div>
+          <>
+            <div className="grid2">
+              {campo('p-propina', 'Propina', propina, setPropina)}
+              {campo('p-bono', 'Bono', bono, setBono)}
+              {campo('p-desc', 'Descuento del pedido', descuento, setDescuento)}
+            </div>
+            <p className="muted small">El descuento de Uber del mismo día lo puedes anotar aquí. El semanal de PedidosYa se anota aparte con el botón Descuento.</p>
+          </>
         ) : (
           <button type="button" className="link" onClick={() => setExtra(true)}>
-            + Propina o bono
+            + Propina, bono o descuento
           </button>
         )}
 
@@ -156,25 +150,16 @@ export default function PedidoSheet({ pedido, r, datos, cerrar }: { pedido?: Ped
               <span>Pedido{p.propina || p.bono ? ' + propina y bono' : ''}</span>
               <b>{clp(p.monto + p.propina + p.bono)}</b>
             </li>
-            {(auto || p.descuento > 0) && (
+            {p.descuento > 0 && (
               <li>
-                <span>
-                  Impuesto {auto && impManual === null ? `${num(cfg.impuestoPct, 2)}%` : ''}
-                  {auto && (
-                    <button type="button" className="mini-link" onClick={() => setImpManual(impManual === null ? String(impAuto) : null)}>
-                      {impManual === null ? 'cambiar' : 'usar automático'}
-                    </button>
-                  )}
-                </span>
-                {auto && impManual !== null ? (
-                  <input className="mini-input" id="p-imp" type="number" inputMode="numeric" min="0" value={impManual} onChange={(e) => setImpManual(e.target.value)} aria-label="Impuesto del pedido" />
-                ) : (
-                  <b>−{clp(p.descuento)}</b>
-                )}
+                <span>Descuento</span>
+                <b>−{clp(p.descuento)}</b>
               </li>
             )}
             <li>
-              <span>Bencina ({num(p.km, 1)} km × {clp(r.costoKm)})</span>
+              <span>
+                Bencina ({num(p.km, 1)} km × {clp(r.costoKm)})
+              </span>
               <b>−{clp(bencina)}</b>
             </li>
           </ul>

@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { addDays, cicloDe, fromISO, ingreso, ordenar, toISO } from '../lib/engine'
+import { addDays, cicloDe, fromISO, ingreso, toISO, type Descuento, type Pedido } from '../lib/engine'
 import { clp, fechaLarga, hoyISO, MESES, num } from '../lib/format'
 import type { Ctx } from '../App'
 import { Icon } from '../components/Icon'
-import { PedidoFila } from './Inicio'
+import { DescuentoFila, PedidoFila } from './Inicio'
 
 type Periodo = 'dia' | 'semana' | 'mes' | 'ciclo'
 
@@ -32,11 +32,14 @@ export default function Pedidos({ datos, r, abrir }: Ctx) {
   const [ancla, setAncla] = useState(hoyISO())
   const [app, setApp] = useState<'all' | 'uber' | 'pya'>('all')
   const rg = rango(periodo, ancla, datos.config.diaCorte)
-  const lista = ordenar(datos.pedidos.filter((p) => p.fecha >= rg.desde && p.fecha <= rg.hasta && (app === 'all' || p.app === app))).reverse()
+  const enRango = (x: { fecha: string; app: string }) => x.fecha >= rg.desde && x.fecha <= rg.hasta && (app === 'all' || x.app === app)
+  const pedidos = datos.pedidos.filter(enRango)
+  const descuentos = datos.descuentos.filter(enRango)
 
-  const ing = lista.reduce((a, p) => a + ingreso(p), 0)
-  const neto = lista.reduce((a, p) => a + (r.asign[p.id]?.neto || 0), 0)
-  const km = lista.reduce((a, p) => a + p.km, 0)
+  const totDesc = descuentos.reduce((a, d) => a + d.monto, 0) + pedidos.reduce((a, p) => a + (p.descuento || 0), 0)
+  const llego = pedidos.reduce((a, p) => a + ingreso(p), 0) - descuentos.reduce((a, d) => a + d.monto, 0)
+  const neto = pedidos.reduce((a, p) => a + (r.asign[p.id]?.neto || 0), 0) - descuentos.reduce((a, d) => a + d.monto, 0)
+  const km = pedidos.reduce((a, p) => a + p.km, 0)
 
   const mover = (d: number) => {
     const a = fromISO(ancla)
@@ -46,8 +49,11 @@ export default function Pedidos({ datos, r, abrir }: Ctx) {
     setAncla(toISO(a))
   }
 
-  const porDia: Record<string, typeof lista> = {}
-  for (const p of lista) (porDia[p.fecha] ||= []).push(p)
+  type Item = { k: string; p?: Pedido; d?: Descuento }
+  const porDia: Record<string, Item[]> = {}
+  for (const p of pedidos) (porDia[p.fecha] ||= []).push({ k: p.hora, p })
+  for (const d of descuentos) (porDia[d.fecha] ||= []).push({ k: d.hora, d })
+  const dias = Object.keys(porDia).sort().reverse()
 
   return (
     <div className="screen">
@@ -63,11 +69,11 @@ export default function Pedidos({ datos, r, abrir }: Ctx) {
       </div>
       <div className="period-nav">
         <button className="icon-btn" type="button" onClick={() => mover(-1)} aria-label="Anterior">
-          <Icon n="left" />
+          <Icon n="left" size={18} />
         </button>
         <b>{rg.label}</b>
         <button className="icon-btn" type="button" onClick={() => mover(1)} aria-label="Siguiente">
-          <Icon n="right" />
+          <Icon n="right" size={18} />
         </button>
       </div>
       <div className="chips">
@@ -78,16 +84,16 @@ export default function Pedidos({ datos, r, abrir }: Ctx) {
         ))}
       </div>
 
-      <section className="hero light">
-        <span>Ingreso del periodo</span>
-        <b className="money hero-num">{clp(ing)}</b>
+      <section className="panel" style={{ marginTop: 16 }}>
+        <span className="muted small">Te llegó en el periodo</span>
+        <div className="big-num">{clp(llego)}</div>
         <div className="stats">
           <div>
             <b>{clp(neto)}</b>
-            <small>Neto sin bencina</small>
+            <small>Sin bencina</small>
           </div>
           <div>
-            <b>{lista.length}</b>
+            <b>{pedidos.length}</b>
             <small>Pedidos</small>
           </div>
           <div>
@@ -95,26 +101,26 @@ export default function Pedidos({ datos, r, abrir }: Ctx) {
             <small>Recorrido</small>
           </div>
           <div>
-            <b>{km ? clp(ing / km) : '—'}</b>
-            <small>Por km</small>
+            <b className={totDesc ? 'neg' : ''}>{totDesc ? `−${clp(totDesc)}` : '$0'}</b>
+            <small>Descuentos</small>
           </div>
         </div>
       </section>
 
-      {Object.keys(porDia).length ? (
-        Object.entries(porDia).map(([f, ps]) => (
-          <div key={f}>
-            <div className="row day-head">
-              <b>{fechaLarga(f)}</b>
-              <span className="muted">{clp(ps.reduce((a, p) => a + ingreso(p), 0))}</span>
+      {dias.length ? (
+        dias.map((f) => {
+          const items = porDia[f].sort((a, b) => b.k.localeCompare(a.k))
+          const total = items.reduce((a, x) => a + (x.p ? ingreso(x.p) : -(x.d?.monto || 0)), 0)
+          return (
+            <div key={f}>
+              <div className="day-head">
+                <b>{fechaLarga(f)}</b>
+                <span className="muted">{clp(total)}</span>
+              </div>
+              <ul className="list">{items.map((x) => (x.p ? <PedidoFila key={x.p.id} p={x.p} r={r} abrir={abrir} /> : <DescuentoFila key={x.d!.id} d={x.d!} abrir={abrir} />))}</ul>
             </div>
-            <ul className="tx-list card">
-              {ps.map((p) => (
-                <PedidoFila key={p.id} p={p} r={r} abrir={abrir} />
-              ))}
-            </ul>
-          </div>
-        ))
+          )
+        })
       ) : (
         <p className="empty">Sin pedidos en este periodo.</p>
       )}

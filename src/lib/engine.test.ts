@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_CONFIG, calcular, addDays, impuestoDe, cuotaPorPagar, proyeccion, type Pedido, type Config } from './engine'
+import { DEFAULT_CONFIG, calcular, addDays, cuotaPorPagar, proyeccion, type Pedido, type Config, type Descuento } from './engine'
 
 // Simula un mes: `dias` días de reparto por semana, `semanal` de ingreso bruto por semana.
 function simular(semanal: number, diasSemana: number[], cfg: Config = DEFAULT_CONFIG, meses = 1) {
@@ -61,17 +61,37 @@ describe('reparto con cuota de $160.000', () => {
     const cfg = { ...DEFAULT_CONFIG, modoCuota: 'fijo' as const }
     const { r } = simular(90000, [4, 5, 6, 0], cfg)
     const primero = Object.values(r.asign)[0]
-    expect(primero.cuota / primero.neto).toBeCloseTo(0.72, 6)
+    expect(primero.cuota / primero.neto).toBeCloseTo(0.8, 6)
   })
 })
 
-describe('impuesto automático', () => {
-  it('no resta nada mientras no se elige el modo', () => {
-    expect(impuestoDe(DEFAULT_CONFIG, 5000, 0, 1000)).toBe(0)
+describe('descuentos manuales', () => {
+  const ped = (id: string, fecha: string, monto: number): Pedido => ({ id, app: 'pya', monto, propina: 0, bono: 0, descuento: 0, km: 0, minutos: 15, fecha, hora: '13:00' })
+  const desc = (id: string, fecha: string, monto: number): Descuento => ({ id, app: 'pya', monto, fecha, hora: '20:00', nota: '' })
+
+  it('mientras falta la cuota, se resta con los % de la fase 1 (80% de la cuota)', () => {
+    const r = calcular(DEFAULT_CONFIG, [ped('a', '2026-12-03', 10000)], [], [desc('d', '2026-12-03', 1000)])
+    const a = r.asignDesc['d']
+    expect(a.cuota).toBeCloseTo(-800, 6)
+    expect(a.personal + a.mant + a.ahorro + a.inv).toBeCloseTo(-200, 6)
+    expect(r.ciclos['2026-12-01'].pagado).toBeCloseTo(8000 - 800, 6)
+    const total = Object.values(r.saldos).reduce((x, y) => x + y, 0)
+    expect(total).toBeCloseTo(9000, 6) // lo que de verdad llegó
   })
-  it('resta 15,25% de monto + bono, sin tocar la propina', () => {
-    const cfg = { ...DEFAULT_CONFIG, impuestoModo: 'auto' as const }
-    expect(impuestoDe(cfg, 4000, 1000, 2000)).toBe(763) // 5.000 × 15,25%
+
+  it('con la cuota lista, se resta con los % de la fase 2 (20% del adelanto)', () => {
+    const r = calcular(DEFAULT_CONFIG, [ped('a', '2026-12-03', 210000)], [], [desc('d', '2026-12-04', 1000)])
+    const a = r.asignDesc['d']
+    expect(a.fase).toBe(2)
+    expect(a.adelanto).toBeCloseTo(-200, 6)
+    expect(a.personal).toBeCloseTo(-300, 6)
+    expect(r.ciclos['2026-12-01'].pagado).toBeCloseTo(160000, 0)
+  })
+
+  it('todos los bolsillos reciben algo mientras se junta la cuota', () => {
+    const r = calcular(DEFAULT_CONFIG, [ped('a', '2026-12-03', 10000)], [], [])
+    const a = r.asign['a']
+    for (const k of ['personal', 'mant', 'ahorro', 'inv'] as const) expect(a[k]).toBeGreaterThan(0)
   })
 })
 
