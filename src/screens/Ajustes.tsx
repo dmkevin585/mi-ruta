@@ -1,7 +1,7 @@
-import { useState } from 'react'
-import { BOLSILLOS, DEFAULT_CONFIG, costoKm, ingreso, ordenar, type BolsilloKey, type Config } from '../lib/engine'
-import { descargar, parsearImport, setDatos, sumaPcts, type Importado } from '../lib/store'
-import { clp, fechaCorta, hoyISO } from '../lib/format'
+import { useEffect, useRef, useState } from 'react'
+import { BOLSILLOS, DEFAULT_CONFIG, costoKm, ingreso, ordenar, type BolsilloKey, type Config, type Mantencion } from '../lib/engine'
+import { compartirRespaldo, descargar, nuevoId, parsearImport, setDatos, sumaPcts, type Importado } from '../lib/store'
+import { clp, fechaCorta, hoyISO, num } from '../lib/format'
 import { toast, type Ctx } from '../App'
 import { Confirmar, Sheet } from '../components/Sheet'
 
@@ -17,11 +17,22 @@ function Num({ id, label, value, onChange, step, suf }: { id: string; label: str
   )
 }
 
-export default function Ajustes({ datos, r }: Ctx) {
+export default function Ajustes({ datos, r, instalar }: Ctx) {
   const [c, setC] = useState<Config>(() => structuredClone(datos.config))
   const [texto, setTexto] = useState('')
   const [prev, setPrev] = useState<Importado | null>(null)
+  const [usarAjustes, setUsarAjustes] = useState(true)
   const [borrar, setBorrar] = useState(false)
+  // si los ajustes cambian desde otra pantalla (avisos, mantenciones, importación) y aquí no hay cambios sin guardar, se actualizan
+  const base = useRef(datos.config)
+  useEffect(() => {
+    if (base.current !== datos.config) {
+      setC((actual) => (JSON.stringify(actual) === JSON.stringify(base.current) ? structuredClone(datos.config) : actual))
+      base.current = datos.config
+    }
+  }, [datos.config])
+  const setMant = (i: number, p: Partial<Mantencion>) => setC({ ...c, mantenciones: c.mantenciones.map((x, j) => (j === i ? { ...x, ...p } : x)) })
+  const diasRespaldo = datos.ultimoRespaldo ? Math.floor((Date.now() - datos.ultimoRespaldo) / 864e5) : null
   const set = (p: Partial<Config>) => setC({ ...c, ...p })
   const setPct = (fase: 'fase1' | 'fase2', k: BolsilloKey, v: number) => setC({ ...c, [fase]: { ...c[fase], [k]: v || 0 } })
   const s1 = sumaPcts(c.fase1)
@@ -31,7 +42,12 @@ export default function Ajustes({ datos, r }: Ctx) {
 
   const guardar = () => {
     if (s1 !== 100 || s2 !== 100) return toast('Cada fase debe sumar 100%')
-    const cfg = { ...c, diaCorte: Math.min(28, Math.max(1, Math.round(c.diaCorte || 1))), pctMin: Math.min(c.pctMin, c.pctMax) }
+    const cfg = {
+      ...c,
+      diaCorte: Math.min(28, Math.max(1, Math.round(c.diaCorte || 1))),
+      pctMin: Math.min(c.pctMin, c.pctMax),
+      mantenciones: c.mantenciones.filter((x) => x.nombre.trim() && x.cadaKm > 0).map((x) => ({ ...x, nombre: x.nombre.trim() })),
+    }
     setDatos((d) => ({ ...d, config: cfg }))
     setC(cfg)
     toast('Ajustes guardados')
@@ -104,6 +120,32 @@ export default function Ajustes({ datos, r }: Ctx) {
       </section>
 
       <section className="card">
+        <b>Impuestos</b>
+        <label className="field">
+          <span>El monto que anoto en cada pedido es…</span>
+          <select id="c-imp" value={c.impuestoModo} onChange={(e) => set({ impuestoModo: e.target.value as Config['impuestoModo'] })}>
+            {c.impuestoModo === 'pendiente' && <option value="pendiente">Aún no elijo</option>}
+            <option value="auto">Antes del impuesto: la app lo resta</option>
+            <option value="manual">Lo que me llega: no restar nada</option>
+          </select>
+        </label>
+        {c.impuestoModo === 'auto' && (
+          <>
+            <div className="grid2">
+              <Num id="c-imp-pct" label="Retención" value={c.impuestoPct} onChange={(n) => set({ impuestoPct: n })} step="0.01" suf="%" />
+            </div>
+            <label className="check">
+              <input id="c-imp-prop" type="checkbox" checked={c.impuestoEnPropina} onChange={(e) => set({ impuestoEnPropina: e.target.checked })} />
+              <span>Restarlo también a las propinas</span>
+            </label>
+          </>
+        )}
+        <p className="note">
+          En 2026 la retención de las boletas de honorarios es 15,25% (sube a 16% en 2027). Esa plata paga tus cotizaciones y parte puede volverte en la Operación Renta de abril.
+        </p>
+      </section>
+
+      <section className="card">
         <b>Bencina y metas</b>
         <label className="field">
           <span>Costo por km</span>
@@ -119,6 +161,26 @@ export default function Ajustes({ datos, r }: Ctx) {
         <p className="note">{ck.real ? `Según tus cargas, hoy te cuesta ${clp(ck.real)} por km.` : 'Con 2 cargas de bencina o más se calcula tu costo real.'}</p>
       </section>
 
+      <section className="card">
+        <b>Mantenciones de la moto</b>
+        <p className="muted small">La app te avisa cuando se acerca cada una, según el kilometraje que anotas al cargar bencina.</p>
+        {c.mantenciones.map((x, i) => (
+          <div key={x.id} className="mant-edit">
+            <label className="field">
+              <span>Mantención</span>
+              <input id={`mt-n-${x.id}`} type="text" maxLength={40} value={x.nombre} onChange={(e) => setMant(i, { nombre: e.target.value })} />
+            </label>
+            <Num id={`mt-k-${x.id}`} label="Cada" value={x.cadaKm} onChange={(n) => setMant(i, { cadaKm: n || 0 })} suf="km" />
+            <button className="icon-btn sm" type="button" aria-label={`Quitar ${x.nombre}`} onClick={() => setC({ ...c, mantenciones: c.mantenciones.filter((_, j) => j !== i) })}>
+              ✕
+            </button>
+          </div>
+        ))}
+        <button className="link" type="button" onClick={() => setC({ ...c, mantenciones: [...c.mantenciones, { id: nuevoId(), nombre: '', cadaKm: 1000, ultimoKm: null }] })}>
+          + Agregar mantención
+        </button>
+      </section>
+
       {cambiado && (
         <div className="save-bar">
           <button className="btn" type="button" onClick={() => setC(structuredClone(datos.config))}>
@@ -132,10 +194,31 @@ export default function Ajustes({ datos, r }: Ctx) {
 
       <section className="card">
         <b>Respaldo</b>
-        <p className="muted small">Tus datos viven en este teléfono. Descarga un respaldo cada tanto.</p>
+        <p className="muted small">
+          Tus datos viven solo en este celular. {diasRespaldo === null ? 'Aún no haces ningún respaldo.' : diasRespaldo === 0 ? 'Último respaldo: hoy.' : `Último respaldo: hace ${diasRespaldo} ${diasRespaldo === 1 ? 'día' : 'días'}.`}
+        </p>
+        <button
+          className="btn primary full"
+          type="button"
+          onClick={async () => {
+            if (await compartirRespaldo(datos, hoyISO())) {
+              setDatos((d) => ({ ...d, ultimoRespaldo: Date.now() }))
+              toast('Respaldo listo')
+            }
+          }}
+        >
+          Enviar respaldo (WhatsApp, Drive…)
+        </button>
         <div className="acciones start">
-          <button className="btn" type="button" onClick={() => descargar(`mi-ruta-${hoyISO()}.json`, JSON.stringify(datos, null, 1), 'application/json')}>
-            Respaldo completo (JSON)
+          <button
+            className="btn"
+            type="button"
+            onClick={() => {
+              descargar(`mi-ruta-respaldo-${hoyISO()}.json`, JSON.stringify(datos, null, 1), 'application/json')
+              setDatos((d) => ({ ...d, ultimoRespaldo: Date.now() }))
+            }}
+          >
+            Descargar respaldo
           </button>
           <button
             className="btn"
@@ -152,7 +235,7 @@ export default function Ajustes({ datos, r }: Ctx) {
           </button>
         </div>
         <b style={{ marginTop: 18 }}>Importar</b>
-        <p className="muted small">Acepta el respaldo de esta app, el de la versión anterior, o un CSV con columnas como fecha, hora, monto, km, tiempo, propina y plataforma.</p>
+        <p className="muted small">Para pasar tus datos a otro celular, abre aquí el archivo de respaldo. También acepta un CSV con columnas como fecha, hora, monto, km, tiempo, propina y plataforma.</p>
         <label className="field">
           <span>Archivo</span>
           <input id="imp-file" type="file" accept=".json,.csv,.txt" onChange={async (e) => { const f = e.target.files?.[0]; if (f) revisar(await f.text()) }} />
@@ -167,13 +250,29 @@ export default function Ajustes({ datos, r }: Ctx) {
       </section>
 
       <section className="card">
+        <b>Instalar la app</b>
+        {instalar ? (
+          <>
+            <p className="muted small">Agrega Mi Ruta a tu pantalla de inicio: se abre como una app y funciona sin internet.</p>
+            <button className="btn primary full" type="button" onClick={() => void instalar()}>
+              Instalar Mi Ruta
+            </button>
+          </>
+        ) : (
+          <p className="muted small">
+            Si aún no la tienes instalada: en Chrome toca el menú ⋮ → <b>Instalar app</b>. En iPhone, en Safari toca Compartir → <b>Agregar a inicio</b>.
+          </p>
+        )}
+      </section>
+
+      <section className="card">
         <b>Borrar todo</b>
-        <p className="muted small">Elimina pedidos, movimientos y jornadas de este teléfono. Los ajustes se mantienen.</p>
+        <p className="muted small">Elimina pedidos, movimientos, jornadas y kilometrajes de este celular. Los ajustes se mantienen.</p>
         <button className="btn danger" type="button" onClick={() => setBorrar(true)}>
           Borrar mis datos
         </button>
       </section>
-      <p className="foot muted">Mi Ruta · versión 1.0</p>
+      <p className="foot muted">Mi Ruta · versión 2.0</p>
 
       {prev && (
         <Sheet titulo="Importar pedidos" cerrar={() => setPrev(null)}>
@@ -183,10 +282,17 @@ export default function Ajustes({ datos, r }: Ctx) {
             return (
               <p>
                 Encontré <b>{prev.pedidos.length} pedidos</b> del {fechaCorta(fs[0])} al {fechaCorta(fs[fs.length - 1])} por <b>{clp(tot)}</b>
-                {prev.movimientos?.length ? `, y ${prev.movimientos.length} movimientos` : ''}. Se suman a los que ya tienes; si alguno ya existe, se reemplaza.
+                {prev.movimientos?.length ? `, ${prev.movimientos.length} movimientos` : ''}
+                {prev.lecturas?.length ? ` y ${prev.lecturas.length} lecturas de kilometraje` : ''}. Se suman a los que ya tienes; si alguno ya existe, se reemplaza.
               </p>
             )
           })()}
+          {prev.config && (
+            <label className="check">
+              <input id="imp-cfg" type="checkbox" checked={usarAjustes} onChange={(e) => setUsarAjustes(e.target.checked)} />
+              <span>Usar también los ajustes del respaldo (cuota, %, mantenciones)</span>
+            </label>
+          )}
           <div className="acciones">
             <button className="btn" type="button" onClick={() => setPrev(null)}>
               Cancelar
@@ -197,10 +303,15 @@ export default function Ajustes({ datos, r }: Ctx) {
               onClick={() => {
                 const ids = new Set(prev.pedidos.map((p) => p.id))
                 const mids = new Set((prev.movimientos || []).map((m) => m.id))
+                const lids = new Set((prev.lecturas || []).map((l) => l.id))
+                const jids = new Set((prev.jornadas || []).map((j) => j.id))
                 setDatos((d) => ({
                   ...d,
                   pedidos: [...d.pedidos.filter((p) => !ids.has(p.id)), ...prev.pedidos],
                   movimientos: [...d.movimientos.filter((m) => !mids.has(m.id)), ...(prev.movimientos || [])],
+                  lecturas: [...d.lecturas.filter((l) => !lids.has(l.id)), ...(prev.lecturas || [])],
+                  jornadas: [...d.jornadas.filter((j) => !jids.has(j.id)), ...(prev.jornadas || [])],
+                  config: prev.config && usarAjustes ? prev.config : d.config,
                 }))
                 setPrev(null)
                 setTexto('')
@@ -214,11 +325,11 @@ export default function Ajustes({ datos, r }: Ctx) {
       )}
       {borrar && (
         <Confirmar
-          texto="Se borrarán todos tus pedidos, movimientos y jornadas. No se puede deshacer: descarga un respaldo antes."
+          texto="Se borrarán todos tus pedidos, movimientos, jornadas y kilometrajes. No se puede deshacer: haz un respaldo antes."
           accion="Borrar todo"
           cerrar={() => setBorrar(false)}
           si={() => {
-            setDatos((d) => ({ ...d, pedidos: [], movimientos: [], jornadas: [] }))
+            setDatos((d) => ({ ...d, pedidos: [], movimientos: [], jornadas: [], lecturas: [], ultimoRespaldo: null }))
             toast('Datos borrados')
           }}
         />

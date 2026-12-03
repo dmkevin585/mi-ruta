@@ -1,6 +1,7 @@
 // Guardado en el teléfono (localStorage) + importar/exportar respaldo.
 import { useSyncExternalStore } from 'react'
 import { DEFAULT_CONFIG, type Config, type Movimiento, type Pedido, type Pcts } from './engine'
+import type { Lectura } from './moto'
 
 export interface Jornada {
   id: string
@@ -13,24 +14,47 @@ export interface Datos {
   pedidos: Pedido[]
   movimientos: Movimiento[]
   jornadas: Jornada[]
+  lecturas: Lectura[] // kilometraje de la moto anotado a mano
   config: Config
+  ultimoRespaldo: number | null
+  avisos: Record<string, string> // aviso ocultado → fecha hasta la que no se muestra
 }
 
+// La clave no cambia entre versiones: así la app actualizada lee los datos que ya tenías.
 const KEY = 'mi-ruta-v2'
-const vacio = (): Datos => ({ version: 2, pedidos: [], movimientos: [], jornadas: [], config: structuredClone(DEFAULT_CONFIG) })
+const vacio = (): Datos => ({ version: 2, pedidos: [], movimientos: [], jornadas: [], lecturas: [], config: structuredClone(DEFAULT_CONFIG), ultimoRespaldo: null, avisos: {} })
 
-function mergeConfig(c: Partial<Config> | undefined): Config {
+export function mergeConfig(c: Partial<Config> | undefined): Config {
   const d = structuredClone(DEFAULT_CONFIG)
   if (!c) return d
-  return { ...d, ...c, fase1: { ...d.fase1, ...(c.fase1 || {}) }, fase2: { ...d.fase2, ...(c.fase2 || {}) } }
+  return {
+    ...d,
+    ...c,
+    fase1: { ...d.fase1, ...(c.fase1 || {}) },
+    fase2: { ...d.fase2, ...(c.fase2 || {}) },
+    mantenciones: Array.isArray(c.mantenciones) ? c.mantenciones : d.mantenciones,
+  }
+}
+
+/** Completa con valores por defecto lo que falte (datos de versiones anteriores o respaldos). */
+export function normalizar(j: Partial<Datos> & Record<string, unknown>): Datos {
+  return {
+    version: 2,
+    pedidos: Array.isArray(j.pedidos) ? j.pedidos : [],
+    movimientos: Array.isArray(j.movimientos) ? j.movimientos : [],
+    jornadas: Array.isArray(j.jornadas) ? j.jornadas : [],
+    lecturas: Array.isArray(j.lecturas) ? j.lecturas : [],
+    config: mergeConfig(j.config),
+    ultimoRespaldo: typeof j.ultimoRespaldo === 'number' ? j.ultimoRespaldo : null,
+    avisos: j.avisos && typeof j.avisos === 'object' ? (j.avisos as Record<string, string>) : {},
+  }
 }
 
 function cargar(): Datos {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return vacio()
-    const j = JSON.parse(raw)
-    return { version: 2, pedidos: j.pedidos || [], movimientos: j.movimientos || [], jornadas: j.jornadas || [], config: mergeConfig(j.config) }
+    return normalizar(JSON.parse(raw))
   } catch {
     return vacio()
   }
@@ -61,6 +85,15 @@ export function useDatos() {
 
 export const nuevoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
 
+/** Pide al navegador que no borre los datos de la app cuando falte espacio. */
+export function pedirAlmacenamientoPersistente() {
+  try {
+    navigator.storage?.persist?.().catch(() => {})
+  } catch {
+    /* navegador sin soporte */
+  }
+}
+
 /* ---------- respaldo ---------- */
 export function descargar(nombre: string, contenido: string, tipo: string) {
   const blob = new Blob([contenido], { type: tipo })
@@ -72,6 +105,26 @@ export function descargar(nombre: string, contenido: string, tipo: string) {
   a.click()
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/**
+ * Respaldo con un toque: en el celular abre el menú de compartir (WhatsApp, Drive, correo…);
+ * si no se puede, descarga el archivo. Devuelve false si la persona canceló.
+ */
+export async function compartirRespaldo(d: Datos, hoy: string): Promise<boolean> {
+  const nombre = `mi-ruta-respaldo-${hoy}.json`
+  const contenido = JSON.stringify({ ...d, exportado: new Date().toISOString() })
+  try {
+    const archivo = new File([contenido], nombre, { type: 'application/json' })
+    if (navigator.canShare?.({ files: [archivo] })) {
+      await navigator.share({ files: [archivo], title: 'Respaldo Mi Ruta', text: `Respaldo de Mi Ruta (${d.pedidos.length} pedidos)` })
+      return true
+    }
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return false
+  }
+  descargar(nombre, contenido, 'application/json')
+  return true
 }
 
 /* ---------- importar (JSON de esta app, de la versión anterior, o CSV) ---------- */
@@ -101,6 +154,8 @@ function pick(r: Record<string, unknown>, keys: string[]) {
 export interface Importado {
   pedidos: Pedido[]
   movimientos?: Movimiento[]
+  lecturas?: Lectura[]
+  jornadas?: Jornada[]
   config?: Config
 }
 
@@ -109,6 +164,8 @@ export function parsearImport(texto: string): Importado {
   let filas: Record<string, unknown>[] = []
   let movimientos: Movimiento[] | undefined
   let config: Config | undefined
+  let lecturas: Lectura[] | undefined
+  let jornadas: Jornada[] | undefined
   if (/^[[{]/.test(t)) {
     const j = JSON.parse(t)
     if (Array.isArray(j)) filas = j
@@ -122,9 +179,12 @@ export function parsearImport(texto: string): Importado {
           bolsillo: (m.bolsillo || m.bucket) as Movimiento['bolsillo'],
           monto: num(m.monto),
           litros: m.litros ? num(m.litros) : undefined,
+          odometro: m.odometro ? num(m.odometro) : undefined,
           fecha: normFecha(m.fecha) || '',
           nota: String(m.nota || ''),
         })).filter((m: Movimiento) => m.fecha)
+      if (Array.isArray(j.lecturas)) lecturas = j.lecturas.filter((l: Lectura) => l && normFecha(l.fecha) && num(l.km) > 0)
+      if (Array.isArray(j.jornadas)) jornadas = j.jornadas.filter((x: Jornada) => x && typeof x.inicio === 'number')
       const c = j.config || j.cfg
       if (c && c.fase1) config = mergeConfig(c)
       else if (c && c.p1) config = mergeConfig({ cuota: c.cuota, diaCorte: c.corte, costoKm: c.cpk })
@@ -161,7 +221,7 @@ export function parsearImport(texto: string): Importado {
       hora: hm ? `${pad(hm[1])}:${hm[2]}` : '12:00',
     })
   })
-  return { pedidos, movimientos, config }
+  return { pedidos, movimientos, lecturas, jornadas, config }
 }
 
 export const sumaPcts = (p: Pcts) => p.cuota + p.personal + p.mant + p.ahorro + p.inv

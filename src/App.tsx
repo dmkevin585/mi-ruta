@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { calcular, type BolsilloKey, type Movimiento, type Pedido } from './lib/engine'
-import { useDatos } from './lib/store'
+import { motoInfo } from './lib/moto'
+import { pedirAlmacenamientoPersistente, useDatos } from './lib/store'
 import Inicio from './screens/Inicio'
 import Pedidos from './screens/Pedidos'
 import Resumen from './screens/Resumen'
@@ -8,13 +9,15 @@ import Ajustes from './screens/Ajustes'
 import PedidoSheet from './components/PedidoSheet'
 import MovimientoSheet from './components/MovimientoSheet'
 import BolsilloSheet from './components/BolsilloSheet'
+import MotoSheet from './components/MotoSheet'
 import { Icon } from './components/Icon'
 
 export type Tab = 'inicio' | 'pedidos' | 'resumen' | 'ajustes'
 export type Abierto =
   | { tipo: 'pedido'; pedido?: Pedido }
-  | { tipo: 'mov'; mov: Movimiento['tipo']; bolsillo?: BolsilloKey }
+  | { tipo: 'mov'; mov: Movimiento['tipo']; bolsillo?: BolsilloKey; editar?: Movimiento; monto?: number }
   | { tipo: 'bolsillo'; key: BolsilloKey | 'bencina' }
+  | { tipo: 'moto' }
   | null
 
 const TABS: Tab[] = ['inicio', 'pedidos', 'resumen', 'ajustes']
@@ -33,22 +36,53 @@ export function toast(msg: string) {
   toastTimer = setTimeout(() => el.classList.remove('on'), 2600)
 }
 
+// Chrome en Android avisa cuando la app se puede instalar; guardamos ese aviso para un botón propio.
+interface EventoInstalar extends Event {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
+
 export default function App() {
   const datos = useDatos()
   const [tab, setTab] = useState<Tab>(tabDeHash)
   const [abierto, setAbierto] = useState<Abierto>(null)
+  const [evInstalar, setEvInstalar] = useState<EventoInstalar | null>(null)
   const r = useMemo(() => calcular(datos.config, datos.pedidos, datos.movimientos), [datos])
+  const m = useMemo(() => motoInfo(datos.config, datos.pedidos, datos.movimientos, datos.lecturas), [datos])
 
   useEffect(() => {
-    const on = () => {
+    pedirAlmacenamientoPersistente()
+    const onHash = () => {
       setTab(tabDeHash())
       window.scrollTo(0, 0)
     }
-    addEventListener('hashchange', on)
-    return () => removeEventListener('hashchange', on)
+    const onInstalar = (e: Event) => {
+      e.preventDefault()
+      setEvInstalar(e as EventoInstalar)
+    }
+    const onInstalada = () => {
+      setEvInstalar(null)
+      toast('App instalada en tu pantalla de inicio')
+    }
+    addEventListener('hashchange', onHash)
+    addEventListener('beforeinstallprompt', onInstalar)
+    addEventListener('appinstalled', onInstalada)
+    return () => {
+      removeEventListener('hashchange', onHash)
+      removeEventListener('beforeinstallprompt', onInstalar)
+      removeEventListener('appinstalled', onInstalada)
+    }
   }, [])
 
-  const ctx = { datos, r, abrir: setAbierto }
+  const instalar = evInstalar
+    ? async () => {
+        await evInstalar.prompt()
+        const { outcome } = await evInstalar.userChoice
+        if (outcome === 'accepted') setEvInstalar(null)
+      }
+    : null
+
+  const ctx: Ctx = { datos, r, m, abrir: setAbierto, instalar }
 
   return (
     <>
@@ -82,11 +116,20 @@ export default function App() {
       </nav>
 
       {abierto?.tipo === 'pedido' && <PedidoSheet pedido={abierto.pedido} r={r} datos={datos} cerrar={() => setAbierto(null)} />}
-      {abierto?.tipo === 'mov' && <MovimientoSheet tipo={abierto.mov} bolsillo={abierto.bolsillo} cerrar={() => setAbierto(null)} />}
+      {abierto?.tipo === 'mov' && (
+        <MovimientoSheet tipo={abierto.mov} bolsillo={abierto.bolsillo} editar={abierto.editar} montoInicial={abierto.monto} datos={datos} m={m} cerrar={() => setAbierto(null)} />
+      )}
       {abierto?.tipo === 'bolsillo' && <BolsilloSheet k={abierto.key} {...ctx} cerrar={() => setAbierto(null)} />}
+      {abierto?.tipo === 'moto' && <MotoSheet {...ctx} cerrar={() => setAbierto(null)} />}
       <div id="toast" className="toast" role="status" />
     </>
   )
 }
 
-export type Ctx = { datos: ReturnType<typeof useDatos>; r: ReturnType<typeof calcular>; abrir: (a: Abierto) => void }
+export type Ctx = {
+  datos: ReturnType<typeof useDatos>
+  r: ReturnType<typeof calcular>
+  m: ReturnType<typeof motoInfo>
+  abrir: (a: Abierto) => void
+  instalar: (() => Promise<void>) | null
+}

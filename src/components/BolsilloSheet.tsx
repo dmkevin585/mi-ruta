@@ -1,15 +1,12 @@
-import { useState } from 'react'
-import { BOLSILLOS, COLOR_BENCINA, costoKm, type BolsilloKey, type Movimiento } from '../lib/engine'
-import { setDatos } from '../lib/store'
+import { BOLSILLOS, COLOR_BENCINA, costoKm, type BolsilloKey } from '../lib/engine'
 import { clp, fechaCorta, num } from '../lib/format'
 import type { Ctx } from '../App'
 import { Icon, ICONO_BOLSILLO } from './Icon'
-import { Confirmar, Sheet } from './Sheet'
+import { Sheet } from './Sheet'
 
 const NOMBRE_MOV = { bencina: 'Carga de bencina', cuota: 'Pago de cuota', gasto: 'Gasto' }
 
 export default function BolsilloSheet({ k, datos, r, abrir, cerrar }: Ctx & { k: BolsilloKey | 'bencina'; cerrar: () => void }) {
-  const [borrar, setBorrar] = useState<Movimiento | null>(null)
   const info = k === 'bencina' ? { nombre: 'Bencina', color: COLOR_BENCINA, desc: 'Se aparta por cada km' } : BOLSILLOS.find((b) => b.key === k)!
   const saldo = r.saldos[k]
   const asignado = k === 'cuota' ? r.asignado.cuota + r.asignado.adelanto : r.asignado[k]
@@ -18,17 +15,6 @@ export default function BolsilloSheet({ k, datos, r, abrir, cerrar }: Ctx & { k:
     .filter((m) => (k === 'bencina' ? m.tipo === 'bencina' : k === 'cuota' ? m.tipo === 'cuota' : m.tipo === 'gasto' && (m.bolsillo || 'personal') === k))
     .sort((a, b) => b.fecha.localeCompare(a.fecha))
   const ck = costoKm(datos.config, datos.pedidos, datos.movimientos)
-
-  if (borrar)
-    return (
-      <Confirmar
-        texto={`Se borrará este movimiento de ${clp(borrar.monto)}.`}
-        accion="Borrar"
-        cerrar={() => setBorrar(null)}
-        si={() => setDatos((d) => ({ ...d, movimientos: d.movimientos.filter((m) => m.id !== borrar.id) }))}
-      />
-    )
-
   const accion = k === 'bencina' ? { t: 'Cargar bencina', mov: 'bencina' as const } : k === 'cuota' ? { t: 'Pagar cuota', mov: 'cuota' as const } : { t: 'Registrar gasto', mov: 'gasto' as const }
 
   return (
@@ -52,38 +38,59 @@ export default function BolsilloSheet({ k, datos, r, abrir, cerrar }: Ctx & { k:
       {k === 'bencina' && (
         <p className="note">
           Costo usado: <b>{clp(ck.usado)}/km</b>.{' '}
-          {ck.real ? `Calculado con tus ${ck.cargas} cargas y ${num(ck.km, 1)} km (incluye los km sin pedido).` : 'Registra 2 cargas o más para calcular tu costo real.'}
-          {saldo < 0 && ' Estás gastando más de lo que apartas: revisa el costo por km en Ajustes.'}
+          {ck.real ? `Calculado con tus ${ck.cargas} cargas y ${num(ck.km, 1)} km de pedidos (incluye los km sin pedido).` : 'Registra 2 cargas o más para calcular tu costo real.'}
+          {saldo < 0 && ' Es normal que quede en negativo justo después de cargar: esa bencina todavía no la gastas, y se compensa con tus próximos pedidos.'}
         </p>
       )}
-      <button
-        className="btn primary full"
-        type="button"
-        onClick={() => {
-          cerrar()
-          abrir({ tipo: 'mov', mov: accion.mov, bolsillo: k === 'bencina' ? undefined : k })
-        }}
-      >
-        {accion.t}
-      </button>
+      <div className="acciones start">
+        <button
+          className="btn primary grow"
+          type="button"
+          onClick={() => {
+            cerrar()
+            abrir({ tipo: 'mov', mov: accion.mov, bolsillo: k === 'bencina' ? undefined : k, monto: k === 'cuota' ? Math.min(datos.config.cuota, Math.max(0, saldo)) || undefined : undefined })
+          }}
+        >
+          {accion.t}
+        </button>
+        {(k === 'mant' || k === 'bencina') && (
+          <button
+            className="btn"
+            type="button"
+            onClick={() => {
+              cerrar()
+              abrir({ tipo: 'moto' })
+            }}
+          >
+            Mi moto
+          </button>
+        )}
+      </div>
       <h3 className="sub-title">Movimientos</h3>
       {movs.length ? (
         <ul className="tx-list">
           {movs.map((m) => (
-            <li key={m.id} className="tx">
-              <span className="tx-ico out">
-                <Icon n={m.tipo === 'bencina' ? 'fuel' : m.tipo === 'cuota' ? 'bike' : 'wallet'} size={18} />
-              </span>
-              <span className="tx-main">
-                <b>{m.nota || NOMBRE_MOV[m.tipo]}</b>
-                <small>
-                  {fechaCorta(m.fecha)}
-                  {m.litros ? ` · ${num(m.litros, 1)} L` : ''}
-                </small>
-              </span>
-              <span className="tx-amt out">−{clp(m.monto)}</span>
-              <button className="icon-btn sm" type="button" aria-label="Borrar movimiento" onClick={() => setBorrar(m)}>
-                <Icon n="trash" size={16} />
+            <li key={m.id}>
+              <button
+                className="tx"
+                type="button"
+                onClick={() => {
+                  cerrar()
+                  abrir({ tipo: 'mov', mov: m.tipo, editar: m })
+                }}
+              >
+                <span className="tx-ico out">
+                  <Icon n={m.tipo === 'bencina' ? 'fuel' : m.tipo === 'cuota' ? 'bike' : 'wallet'} size={18} />
+                </span>
+                <span className="tx-main">
+                  <b>{m.nota || NOMBRE_MOV[m.tipo]}</b>
+                  <small>
+                    {fechaCorta(m.fecha)}
+                    {m.litros ? ` · ${num(m.litros, 1)} L` : ''}
+                    {m.odometro ? ` · ${num(m.odometro)} km` : ''}
+                  </small>
+                </span>
+                <span className="tx-amt out">−{clp(m.monto)}</span>
               </button>
             </li>
           ))}
@@ -91,6 +98,7 @@ export default function BolsilloSheet({ k, datos, r, abrir, cerrar }: Ctx & { k:
       ) : (
         <p className="empty">Todavía no hay movimientos.</p>
       )}
+      {movs.length > 0 && <p className="muted small center">Toca un movimiento para editarlo o borrarlo.</p>}
     </Sheet>
   )
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { BOLSILLOS, COLOR_BENCINA, addDays, cicloActual, cicloDe, costoKm, ingreso, semanasCiclo, type Pedido } from '../lib/engine'
-import { clp, DIAS, fechaCorta, hoyISO, num } from '../lib/format'
+import { BOLSILLOS, COLOR_BENCINA, addDays, cicloActual, cicloDe, costoKm, daysBetween, ingreso, semanasCiclo, type Pedido } from '../lib/engine'
+import { clp, DIAS, fechaCorta, hoyISO, mesDe, num } from '../lib/format'
 import type { Ctx } from '../App'
 import { Icon } from '../components/Icon'
 
@@ -24,6 +24,21 @@ export default function Resumen({ datos, r }: Ctx) {
   const max = Math.max(1, ...semanas.map((s) => s.ingreso))
   const ps = datos.pedidos.filter((p) => p.fecha >= C.inicio && p.fecha <= C.fin)
   const st = stats(ps)
+  // comparación justa: si el ciclo va a la mitad, se compara con los mismos días del ciclo anterior
+  const anterior = r.ciclos[cicloDe(addDays(C.inicio, -1), cfg.diaCorte).inicio]
+  const hoy = hoyISO()
+  const enCurso = hoy >= C.inicio && hoy <= C.fin
+  const diasCiclo = enCurso ? daysBetween(C.inicio, hoy) : null
+  let cambio: number | null = null
+  if (anterior && (diasCiclo === null || diasCiclo >= 6)) {
+    const hasta = diasCiclo === null ? anterior.fin : addDays(anterior.inicio, diasCiclo)
+    const ingAnt = datos.pedidos.filter((p) => p.fecha >= anterior.inicio && p.fecha <= hasta).reduce((a, p) => a + ingreso(p), 0)
+    if (ingAnt > 0) cambio = (st.ing - ingAnt) / ingAnt
+  }
+  const anio = C.inicio.slice(0, 4)
+  const delAnio = datos.pedidos.filter((p) => p.fecha.startsWith(anio))
+  const retenido = delAnio.reduce((a, p) => a + (p.descuento || 0), 0)
+  const brutoAnio = delAnio.reduce((a, p) => a + (p.monto || 0) + (p.bono || 0), 0)
   const u = stats(ps.filter((p) => p.app === 'uber'))
   const y = stats(ps.filter((p) => p.app === 'pya'))
   const horasJornada = datos.jornadas.filter((j) => {
@@ -68,7 +83,7 @@ export default function Resumen({ datos, r }: Ctx) {
     if (malos) consejos.push(`${malos} de ${st.n} pedidos pagaron menos de ${clp(lim)} por km. Úsalo como regla para rechazar viajes largos y mal pagados.`)
   }
   const ck = costoKm(cfg, datos.pedidos, datos.movimientos)
-  if (r.saldos.bencina < 0) consejos.push(`Gastas más bencina de la que apartas. Tu costo real es ${clp(ck.real || ck.usado)}/km: revisa Ajustes.`)
+  if (cfg.costoKmModo === 'fijo' && ck.real && ck.real > cfg.costoKm * 1.15) consejos.push(`Tu bencina real cuesta ${clp(ck.real)} por km y tienes fijo ${clp(cfg.costoKm)}. Cámbialo a automático en Ajustes para apartar lo justo.`)
   if (C.listaEl) consejos.push(`Cuota lista el ${fechaCorta(C.listaEl)}. Desde ahí, solo el ${cfg.fase2.cuota}% va a adelanto y el ${cfg.fase2.personal}% es para ti.`)
 
   return (
@@ -139,6 +154,12 @@ export default function Resumen({ datos, r }: Ctx) {
         <div className="card stat">
           <small>Ingreso</small>
           <b>{clp(st.ing)}</b>
+          {cambio !== null && (
+            <small className={cambio >= 0 ? 'up' : 'down'}>
+              {cambio >= 0 ? '▲' : '▼'} {num(Math.abs(cambio) * 100)}% vs {diasCiclo === null ? '' : 'mismos días de '}
+              {mesDe(anterior!.inicio)}
+            </small>
+          )}
         </div>
         <div className="card stat">
           <small>Por día trabajado</small>
@@ -153,6 +174,20 @@ export default function Resumen({ datos, r }: Ctx) {
           <b>{horasJornada > 0.2 ? clp(st.ing / horasJornada) : st.min ? clp(st.porHora) : '—'}</b>
         </div>
       </div>
+
+      <section className="card">
+        <div className="row">
+          <b className="grow">Impuestos retenidos en {anio}</b>
+          <b className="money">{clp(retenido)}</b>
+        </div>
+        <p className="muted small">
+          {retenido > 0
+            ? `Es el ${num(brutoAnio ? (retenido / brutoAnio) * 100 : 0, 1)}% de lo que facturaste. Esa plata paga tus cotizaciones de salud y pensión, y parte puede volverte en la Operación Renta de abril.`
+            : datos.config.impuestoModo === 'auto'
+              ? 'Aún no hay pedidos con impuesto este año.'
+              : 'Si eliges en Ajustes que anotas el monto antes del impuesto, aquí verás cuánto te han retenido.'}
+        </p>
+      </section>
 
       <section className="card">
         <b>Uber Eats vs PedidosYa</b>

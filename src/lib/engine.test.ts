@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_CONFIG, calcular, addDays, type Pedido, type Config } from './engine'
+import { DEFAULT_CONFIG, calcular, addDays, impuestoDe, cuotaPorPagar, proyeccion, type Pedido, type Config } from './engine'
 
 // Simula un mes: `dias` días de reparto por semana, `semanal` de ingreso bruto por semana.
 function simular(semanal: number, diasSemana: number[], cfg: Config = DEFAULT_CONFIG, meses = 1) {
@@ -62,5 +62,40 @@ describe('reparto con cuota de $160.000', () => {
     const { r } = simular(90000, [4, 5, 6, 0], cfg)
     const primero = Object.values(r.asign)[0]
     expect(primero.cuota / primero.neto).toBeCloseTo(0.72, 6)
+  })
+})
+
+describe('impuesto automático', () => {
+  it('no resta nada mientras no se elige el modo', () => {
+    expect(impuestoDe(DEFAULT_CONFIG, 5000, 0, 1000)).toBe(0)
+  })
+  it('resta 15,25% de monto + bono, sin tocar la propina', () => {
+    const cfg = { ...DEFAULT_CONFIG, impuestoModo: 'auto' as const }
+    expect(impuestoDe(cfg, 4000, 1000, 2000)).toBe(763) // 5.000 × 15,25%
+  })
+})
+
+describe('cuota por pagar', () => {
+  it('avisa al empezar un ciclo nuevo y deja de avisar al registrar el pago', () => {
+    const { r, pedidos } = simular(90000, [4, 5, 6, 0])
+    const hoy = '2026-12-02'
+    const aviso = cuotaPorPagar(DEFAULT_CONFIG, r, pedidos, [], hoy)
+    expect(aviso).not.toBeNull()
+    expect(aviso!.juntado).toBeCloseTo(160000, 0)
+    const pago = { id: 'p', tipo: 'cuota' as const, monto: 160000, fecha: '2026-12-01', nota: '' }
+    expect(cuotaPorPagar(DEFAULT_CONFIG, r, pedidos, [pago], hoy)).toBeNull()
+  })
+  it('no avisa si no hay pedidos de ciclos anteriores', () => {
+    const { r, pedidos } = simular(90000, [4, 5, 6, 0])
+    expect(cuotaPorPagar(DEFAULT_CONFIG, r, pedidos, [], '2026-11-20')).toBeNull()
+  })
+})
+
+describe('proyección', () => {
+  it('estima una fecha para la cuota dentro del ciclo con un ritmo normal', () => {
+    const { r, pedidos } = simular(90000, [4, 5, 6, 0])
+    const p = proyeccion(DEFAULT_CONFIG, r, pedidos.filter((x) => x.fecha <= '2026-11-12'), '2026-11-12')
+    expect(p.estimado).toBe(false)
+    expect(p.ingresoFinal).toBeGreaterThan(300000)
   })
 })

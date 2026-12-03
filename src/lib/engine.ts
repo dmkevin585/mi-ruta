@@ -24,8 +24,16 @@ export interface Movimiento {
   bolsillo?: BolsilloKey // solo para 'gasto'
   monto: number
   litros?: number
+  odometro?: number // kilometraje de la moto al cargar (opcional)
   fecha: string
   nota: string
+}
+
+export interface Mantencion {
+  id: string
+  nombre: string
+  cadaKm: number
+  ultimoKm: number | null // kilometraje de la moto la última vez que se hizo
 }
 
 export interface Config {
@@ -41,6 +49,10 @@ export interface Config {
   costoKm: number
   fase1: Pcts // mientras falta la cuota
   fase2: Pcts // cuota lista: 'cuota' = adelanto para la próxima
+  impuestoModo: 'auto' | 'manual' | 'pendiente' // pendiente = aún no responde cómo anota el monto
+  impuestoPct: number // retención de boletas de honorarios (15,25% en 2026)
+  impuestoEnPropina: boolean
+  mantenciones: Mantencion[]
 }
 
 export const BOLSILLOS: { key: BolsilloKey; nombre: string; color: string; desc: string }[] = [
@@ -65,6 +77,14 @@ export const DEFAULT_CONFIG: Config = {
   costoKm: 46.01,
   fase1: { cuota: 72, personal: 15, mant: 8, ahorro: 5, inv: 0 },
   fase2: { cuota: 15, personal: 40, mant: 10, ahorro: 20, inv: 15 },
+  impuestoModo: 'pendiente',
+  impuestoPct: 15.25,
+  impuestoEnPropina: false,
+  mantenciones: [
+    { id: 'aceite', nombre: 'Cambio de aceite', cadaKm: 1500, ultimoKm: null },
+    { id: 'cadena', nombre: 'Lubricar y tensar cadena', cadaKm: 500, ultimoKm: null },
+    { id: 'frenos', nombre: 'Revisar frenos y neumáticos', cadaKm: 3000, ultimoKm: null },
+  ],
 }
 
 /* ---------- fechas ---------- */
@@ -92,6 +112,13 @@ export function cicloDe(fecha: string, diaCorte: number) {
 
 /* ---------- pedidos ---------- */
 export const ingreso = (p: Pedido) => (p.monto || 0) + (p.propina || 0) + (p.bono || 0) - (p.descuento || 0)
+
+/** Impuesto retenido de un pedido cuando el monto se anota antes del impuesto (modo auto). */
+export function impuestoDe(cfg: Config, monto: number, bono: number, propina: number) {
+  if (cfg.impuestoModo !== 'auto') return 0
+  const base = (monto || 0) + (bono || 0) + (cfg.impuestoEnPropina ? propina || 0 : 0)
+  return Math.round((base * (cfg.impuestoPct || 0)) / 100)
+}
 export const ordenar = (ps: Pedido[]) => [...ps].sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))
 
 /** Costo de bencina por km: real (cargas ÷ km entre la primera y la última carga) o fijo. */
@@ -320,4 +347,49 @@ export function semanasCiclo(C: Ciclo, pedidos: Pedido[], r: Resultado) {
     s.otros += a.mant + a.ahorro + a.inv
   }
   return semanas
+}
+
+/** Proyección del ciclo a tu ritmo: ingreso al cierre y fecha aproximada en que la cuota queda lista. */
+export function proyeccion(cfg: Config, r: Resultado, pedidos: Pedido[], hoy: string) {
+  const C = cicloActual(cfg, r, hoy)
+  const primero = pedidos.reduce<string | null>((m, p) => (m === null || p.fecha < m ? p.fecha : m), null)
+  let brutoDia = cfg.semanaEstimada / 7
+  let netoDia = brutoDia * 0.9
+  let estimado = true
+  if (primero) {
+    const span = Math.min(28, daysBetween(primero, hoy) + 1)
+    if (span >= 7) {
+      const desde = addDays(hoy, -(span - 1))
+      const ult = pedidos.filter((p) => p.fecha >= desde && p.fecha <= hoy)
+      brutoDia = ult.reduce((a, p) => a + ingreso(p), 0) / span
+      netoDia = ult.reduce((a, p) => a + (r.asign[p.id]?.neto ?? ingreso(p)), 0) / span
+      estimado = false
+    }
+  }
+  const diasRestantes = Math.max(0, daysBetween(hoy, C.fin))
+  const ingresoFinal = C.ingreso + brutoDia * diasRestantes
+  const falta = cfg.cuota - C.pagado
+  let cuotaLista: string | null = C.listaEl
+  let alcanza = true
+  if (falta > 0) {
+    const porDia = (netoDia * pctHoy(cfg, r, hoy).pct) / 100
+    if (porDia <= 0) {
+      cuotaLista = null
+      alcanza = false
+    } else {
+      cuotaLista = addDays(hoy, Math.ceil(falta / porDia))
+      alcanza = cuotaLista <= C.fin
+    }
+  }
+  return { brutoDia, netoDia, ingresoFinal, cuotaLista, alcanza, diasRestantes, estimado }
+}
+
+/** La cuota se paga el día de corte con lo juntado en el ciclo anterior. Devuelve null si ya está pagada o no aplica. */
+export function cuotaPorPagar(cfg: Config, r: Resultado, pedidos: Pedido[], movs: Movimiento[], hoy: string) {
+  const c = cicloDe(hoy, cfg.diaCorte)
+  if (cfg.cuota <= 0) return null
+  if (movs.some((m) => m.tipo === 'cuota' && m.fecha >= c.inicio && m.fecha <= c.fin)) return null
+  if (!pedidos.some((p) => p.fecha < c.inicio)) return null
+  const anterior = r.ciclos[cicloDe(addDays(c.inicio, -1), cfg.diaCorte).inicio]
+  return { ciclo: c.inicio, juntado: anterior ? Math.min(anterior.pagado, cfg.cuota) : 0, saldo: r.saldos.cuota, monto: cfg.cuota }
 }
